@@ -1,0 +1,71 @@
+# Close-up of the converter end unit: UCN box, Be exit window, pressure flange, converter tube.
+#
+# Use AFTER the geometry has been drawn (i.e. after vis.mac), from the Qt session prompt.
+# It is not in CMake's copy list, so from the build directory run:
+#     /control/execute ../ucn/vis_endunit.mac
+#
+# The real Enclosure solid cannot be meshed, so the box shown here is the simplified copy
+# in the display-only world (EnclosureBodyVisOnly_0..7: no R10 pocket blends, no small holes).
+# That copy only exists if ExUCN was started with "-visbody 1" (which disables gravity, so
+# do not use such a session for physics). Without it the box is simply not drawn, and the
+# EnclosureBodyVisOnly_* colour lines print harmless "Logical volume ... not found" errors.
+# Its outline is otherwise the real one, and the window, flange and tubes are the real solids.
+
+/vis/viewer/set/autoRefresh false
+
+# ---- exact numbers first (printed to the terminal / Qt output pane) -------------------
+# World bounding box of each part, from the tracking geometry (the startup lines
+# "Enclosure placed at ..." etc. give the placements). Do NOT use /vis/touchable/dump on
+# Enclosure: it also prints the mesh, which never finishes for that solid.
+/vis/set/touchable World 0 ExitWindow 0
+/vis/touchable/showExtent
+/vis/set/touchable World 0 Enclosure 0
+/vis/touchable/showExtent
+/vis/set/touchable World 0 PressureFlange 0
+/vis/touchable/showExtent
+
+# ---- colours: window orange, flange blue, converter tube green, port tube purple -------
+#      box translucent grey so the window is visible through it
+/vis/geometry/set/colour ExitWindow     0 1.0 0.45 0.0 1
+/vis/geometry/set/colour Flange         0 0.2 0.4  1.0 1
+/vis/geometry/set/colour SolidConverter 0 0.0 0.75 0.2 0.8
+# (2026-11-30) DownwardTube (LV SolidTubeD) is no longer placed: replaced by the STEP extraction
+/vis/geometry/set/colour EntranceChamber_250-06-00-015 0 0.6 0.2  0.8 0.6
+/vis/geometry/set/colour EnclosureBodyVisOnly_0 0 0.7 0.7 0.75 0.35
+/vis/geometry/set/colour EnclosureBodyVisOnly_1 0 0.7 0.7 0.75 0.35
+/vis/geometry/set/colour EnclosureBodyVisOnly_2 0 0.7 0.7 0.75 0.35
+/vis/geometry/set/colour EnclosureBodyVisOnly_3 0 0.7 0.7 0.75 0.35
+/vis/geometry/set/colour EnclosureBodyVisOnly_4 0 0.7 0.7 0.75 0.35
+/vis/geometry/set/colour EnclosureBodyVisOnly_5 0 0.7 0.7 0.75 0.35
+/vis/geometry/set/colour EnclosureBodyVisOnly_6 0 0.7 0.7 0.75 0.35
+/vis/geometry/set/colour EnclosureBodyVisOnly_7 0 0.7 0.7 0.75 0.35
+
+/vis/viewer/set/style surface
+/vis/viewer/set/hiddenEdge false
+/vis/viewer/set/auxiliaryEdge false
+
+# ---- camera: side view (from -x), beam axis (z) left->right, y up, centred on the box -------
+# Part origin is (-350,-285,12.82) (was -286 before 2026-11-30); the box spans part z -58..50 and y -61..~130.
+/vis/viewer/set/upVector 0 1 0
+/vis/viewer/set/viewpointVector -1 0 0
+/vis/viewer/set/lightsVector -1 1 0.5
+/vis/viewer/set/projection orthogonal
+/vis/set/touchable World 0 ExitWindow 0
+/vis/touchable/centreAndZoomInOn
+/vis/viewer/zoom 0.45
+/vis/viewer/set/targetPoint -350 -250 20 mm
+
+# ---- optional: cut through the beam axis, plane x = -350 mm (the box's mid-plane) --------
+# ONLY with an OpenGL viewer (open it with "/vis/open OGL" instead of plain "/vis/open" in
+# vis.mac). OpenGL cuts with clip planes. The TSG viewers (the default for plain /vis/open)
+# subtract a box from every mesh instead; that fails on the box pieces, which are then drawn
+# as a speckled point cloud. Removes the half nearest the camera, so you see the profile:
+# window on the front face, flange on the back boss, tube on the flange's cone. Not tested
+# here (no display available); if the wrong half disappears, use normal 1 0 0.
+# Undo with: /vis/viewer/clearCutawayPlanes
+#/vis/viewer/set/cutawayMode intersection
+#/vis/viewer/clearCutawayPlanes
+#/vis/viewer/addCutawayPlane -350 0 0 mm -1 0 0
+
+/vis/viewer/set/autoRefresh true
+/vis/viewer/rebuild

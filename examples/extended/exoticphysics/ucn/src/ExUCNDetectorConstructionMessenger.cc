@@ -126,6 +126,12 @@ G4cout << "create messenger for the UCN DetectorConstruction class " << G4endl;
   setxGunDirectionCmd16->SetGuidance("Set length of converter volume in mm");
   setxGunDirectionCmd16->SetParameterName("xv16",true);
   setxGunDirectionCmd16->SetDefaultValue(0.0) ;
+
+  // liquid helium fill (2026-12-01)
+  fHeliumBelowRoofCmd = new G4UIcmdWithADouble("/det/heliumBelowRoof",this);
+  fHeliumBelowRoofCmd->SetGuidance("Liquid helium: depth in mm of the free surface below the UCN-box cavity's flat roof (default 36). Needs /run/reinitializeGeometry.");
+  fHeliumBelowRoofCmd->SetParameterName("heBelowRoof",true);
+  fHeliumBelowRoofCmd->SetDefaultValue(36.0);
   // End SBI v2 Sanity Checks
 
 
@@ -194,6 +200,7 @@ ExUCNDetectorConstructionMessenger::~ExUCNDetectorConstructionMessenger()
   delete setxGunDirectionCmd14;
   delete setxGunDirectionCmd15;
   delete setxGunDirectionCmd16;
+  delete fHeliumBelowRoofCmd;
 
 }
 //....oooOO0OOooo........oooOO0OOooo........oooOO0OOooo........oooOO0OOooo......
@@ -236,6 +243,8 @@ void ExUCNDetectorConstructionMessenger::SetNewValue(G4UIcommand* command, G4Str
    { fAction->SetProperty15(setxGunDirectionCmd15->GetNewDoubleValue(newValue));}
   if( command == setxGunDirectionCmd16)
    { fAction->SetProperty16(setxGunDirectionCmd16->GetNewDoubleValue(newValue));}
+  if( command == fHeliumBelowRoofCmd)
+   { fAction->SetHeliumBelowRoof(fHeliumBelowRoofCmd->GetNewDoubleValue(newValue));}
   // End SBI v2 Sanity Checks
 
 }

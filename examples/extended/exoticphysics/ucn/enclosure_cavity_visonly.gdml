@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gdml xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://service-spi.web.cern.ch/service-spi/app/releases/GDML/schema/gdml.xsd">
+ <define/>
+
+ <materials>
+  <element name="Al_el" formula="Al" Z="13"><atom value="26.9815385"/></element>
+  <element name="Mg_el" formula="Mg" Z="12"><atom value="24.305"/></element>
+  <element name="Mn_el" formula="Mn" Z="25"><atom value="54.938044"/></element>
+  <element name="Cr_el" formula="Cr" Z="24"><atom value="51.9961"/></element>
+  <element name="Be_el" formula="Be" Z="4"><atom value="9.0121831"/></element>
+  <element name="H_el"  formula="H"  Z="1"><atom value="1.00794"/></element>
+  <!-- EN AW-5083 nominal (AlMg4.5Mn0.7); density as used by SolidWorks for this part -->
+  <material name="EN_AW_5083" state="solid"><D value="2.66" unit="g/cm3"/>
+   <fraction n="0.9475" ref="Al_el"/><fraction n="0.0445" ref="Mg_el"/>
+   <fraction n="0.0065" ref="Mn_el"/><fraction n="0.0015" ref="Cr_el"/></material>
+  <material name="Beryllium" state="solid"><D value="1.848" unit="g/cm3"/><fraction n="1.0" ref="Be_el"/></material>
+  <material name="Vacuum" state="gas"><D value="1e-25" unit="g/cm3"/><fraction n="1.0" ref="H_el"/></material>
+ </materials>
+ <solids>
+  <cone name="bore_cone_1" rmin1="0" rmax1="39.0178" rmin2="0" rmax2="46.5" z="107" startphi="0" deltaphi="360" aunit="deg" lunit="mm"/>
+  <box name="pk_a_2" x="92" y="70" z="88" lunit="mm"/>
+  <union name="u_cav_3"><first ref="bore_cone_1"/><second ref="pk_a_2"/><position name="u_cav_3_p" x="0" y="45" z="9.5" unit="mm"/></union>
+  <box name="pk_b_4" x="72" y="90" z="88" lunit="mm"/>
+  <union name="u_cav_5"><first ref="u_cav_3"/><second ref="pk_b_4"/><position name="u_cav_5_p" x="0" y="45" z="9.5" unit="mm"/></union>
+  <box name="pk_c_6" x="72" y="70" z="10" lunit="mm"/>
+  <union name="u_cav_7"><first ref="u_cav_5"/><second ref="pk_c_6"/><position name="u_cav_7_p" x="0" y="45" z="-39.5" unit="mm"/></union>
+  <tube name="bore56_8" rmin="0" rmax="28.375" z="21" startphi="0" deltaphi="360" aunit="deg" lunit="mm"/>
+  <union name="u_cav_bore56_9"><first ref="u_cav_7"/><second ref="bore56_8"/><position name="u_cav_bore56_9_p" x="0" y="95.5" z="4.5" unit="mm"/><rotation name="u_cav_bore56_9_r" x="90" y="0" z="0" unit="deg"/></union>
+  <box name="world_box" x="600" y="600" z="600" lunit="mm"/>
+ </solids>
+ <structure>
+  <volume name="EnclosureCavityVisOnly"><materialref ref="Vacuum"/><solidref ref="u_cav_bore56_9"/></volume>
+  <volume name="enclosure_cavity_visonly_World"><materialref ref="Vacuum"/><solidref ref="world_box"/>
+   <physvol name="EnclosureCavityVisOnly_pv"><volumeref ref="EnclosureCavityVisOnly"/><position name="EnclosureCavityVisOnly_pv_pos" x="0" y="0" z="-4.5" unit="mm"/></physvol>
+  </volume>
+ </structure>
+ <setup name="Default" version="1.0"><world ref="enclosure_cavity_visonly_World"/></setup>
+</gdml>

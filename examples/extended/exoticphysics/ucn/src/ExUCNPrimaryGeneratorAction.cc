@@ -42,6 +42,9 @@
 #include "G4PhysicalConstants.hh"
 #include "G4SystemOfUnits.hh"
 #include "Randomize.hh"
+#include "G4Navigator.hh"
+#include "G4TransportationManager.hh"
+#include "G4VPhysicalVolume.hh"
 
 #include "PrimaryGeneratorMessenger.hh"
 
@@ -69,6 +72,7 @@ ExUCNPrimaryGeneratorAction::~ExUCNPrimaryGeneratorAction()
 {
   delete fParticleGun;
   delete fGunMessenger;
+  delete fNavigator;
 }
 
 //....oooOO0OOooo........oooOO0OOooo........oooOO0OOooo........oooOO0OOooo......
@@ -96,28 +100,36 @@ void ExUCNPrimaryGeneratorAction::GeneratePrimaries(G4Event* anEvent)
   fParticleGun->GeneratePrimaryVertex(anEvent);
 */
    // There variables read from the detector construction and defined the generator's properties here
-   G4double R = fDetector->GetConverterRadius() - 1.5;
-   G4double L = fDetector->GetConverterLength()*2;
-	
-   G4double px=100.0,py=0.0,pz=0.0 ;
-   G4ThreeVector spin(1,1,0);
-   G4ThreeVector xaxis(1,0,0);
-   G4ThreeVector yaxis(0,1,0);
-
-
-  G4double x1 = G4UniformRand()*72.-R;
-  G4double z1  = G4UniformRand()*72.-R;
-     G4double radius1 = sqrt(x1*x1+z1*z1);
-   while (radius1 > R)
-   {
-    x1 = G4UniformRand()*72.-R;
-    z1  = G4UniformRand()*72.-R;
-   radius1 = sqrt(x1*x1+z1*z1);
+   // Birth region (2026-11-30, GDML_ENCLOSURE_INTEGRATION.md 1.3 E): a cylinder of radius
+   // converterRadius - 1.5 mm about the converter axis, from the converter's closed end to the UCN
+   // box's inner front face, all read from the detector (nothing hard-coded here). Points that land
+   // inside a solid (e.g. the pressure-flange lip) are resampled, so every birth is in vacuum or helium.
+   const G4double R = fDetector->GetConverterRadius() - 1.5;
+   const G4ThreeVector axis = fDetector->GetConverterAxis();
+   const G4double zMin = fDetector->GetGunZMin();
+   const G4double zMax = fDetector->GetGunZMax();
+   if (fNavigator == nullptr) {
+     fNavigator = new G4Navigator();
+     fNavigator->SetWorldVolume(G4TransportationManager::GetTransportationManager()
+                                  ->GetNavigatorForTracking()->GetWorldVolume());
    }
-
-   G4double longi = G4UniformRand()*(L-10.);
-   
-   G4ThreeVector gunPositionShift(x1 - 270 - 80 , z1- 286., -L + longi);
+   G4ThreeVector gunPositionShift;
+   for (G4int attempt = 0;; ++attempt) {
+     G4double x1, y1;
+     do {
+       x1 = (2.*G4UniformRand() - 1.)*R;
+       y1 = (2.*G4UniformRand() - 1.)*R;
+     } while (x1*x1 + y1*y1 > R*R);
+     gunPositionShift = G4ThreeVector(axis.x() + x1, axis.y() + y1, zMin + G4UniformRand()*(zMax - zMin));
+     const G4VPhysicalVolume* pv = fNavigator->LocateGlobalPointAndSetup(gunPositionShift, nullptr, false, true);
+     // vacuum (World) or the liquid-helium fill (no other volume may hold a birth)
+     if (pv != nullptr && (pv->GetName() == "World" || pv->GetName() == "HeliumConverter"
+                           || pv->GetName() == "HeliumEndUnit")) break;
+     if (attempt > 100000) {
+       G4Exception("ExUCNPrimaryGeneratorAction::GeneratePrimaries", "UCNGUN001", FatalException,
+                   "no vacuum point found in the gun's birth region");
+     }
+   }
    G4double offset = 0;
    G4double particleEnergy = (Espec(Especfile)+offset) * 1e-9*eV;
 
