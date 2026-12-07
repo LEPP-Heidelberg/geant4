@@ -77,6 +77,7 @@ class ExUCNDetectorConstructionMessenger: public G4UImessenger
     G4UIcmdWithADouble* setxGunDirectionCmd14;
     G4UIcmdWithADouble* setxGunDirectionCmd15;
     G4UIcmdWithADouble* setxGunDirectionCmd16;
+    G4UIcmdWithADouble* fHeliumBelowRoofCmd;  // /det/heliumBelowRoof
  
     G4UIdirectory*     gunDirectory;
 

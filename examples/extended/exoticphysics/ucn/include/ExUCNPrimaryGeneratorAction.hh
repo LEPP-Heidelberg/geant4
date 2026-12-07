@@ -39,6 +39,7 @@
 
 class G4Event;
 class G4ParticleGun;
+class G4Navigator;
 class PrimaryGeneratorMessenger;
 class ExUCNDetectorConstruction; // forward declaration
 
@@ -77,6 +78,8 @@ private:
     // End SBI v2
     // NEW: pointer to detector
     ExUCNDetectorConstruction* fDetector;
+    // own navigator to check that a birth point is in vacuum (not the tracking navigator)
+    G4Navigator* fNavigator = nullptr;
 };
 
 //....oooOO0OOooo........oooOO0OOooo......

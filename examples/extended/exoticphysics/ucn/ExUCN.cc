@@ -81,9 +81,9 @@ int main(int argc, char** argv)
   G4String macro;
   G4String session;
   G4int nThreads = 0;
-  G4bool drawEnclosureBody = false;
 
-  G4long myseed = time(NULL); // 15733297276;//time(NULL); //1234*G4UniformRand();
+  G4long myseed = 33476207100;
+  G4bool drawEnclosureBody = false;  // -visbody, see PrintUsage()
   for (G4int i = 1; i < argc; i = i + 2) {
     if (G4String(argv[i]) == "-m")
       macro = argv[i + 1];
@@ -105,7 +105,7 @@ int main(int argc, char** argv)
 
 
   // Instantiate G4UIExecutive if interactive mode
-  // (NEW (Claude, 2026-11-22): interactive = no macro given; was argc == 1, which made
+  // (interactive = no macro given; was argc == 1, which made
   //  "ExUCN -visbody 1" run without a UI session and crash.)
   G4UIExecutive* ui = nullptr;
   if (macro.empty()) {
@@ -114,7 +114,7 @@ int main(int argc, char** argv)
 
   // Choose the Random engine
   //
-  //G4Random::setTheEngine(new CLHEP::RanecuEngine);
+  G4Random::setTheEngine(new CLHEP::RanecuEngine);
 
   // Construct the default run manager
   //
@@ -131,7 +131,7 @@ int main(int argc, char** argv)
   //
   // Detector construction
   auto detector = new ExUCNDetectorConstruction();
-  // NEW (Claude): vis-only parallel world with a drawable copy of the converter end-unit
+  // Vis-only parallel world with a drawable copy of the converter end-unit
   // enclosure body (the real Enclosure solid cannot be meshed by the viewer).
   // ONLY behind the -visbody switch (2026-11-22): registering ANY parallel world makes Geant4
   // use CoupledTransportation (G4RunManagerKernel::InitializePhysics), and with it neutrons in
@@ -159,7 +159,6 @@ int main(int argc, char** argv)
   // Initialize G4 kernel
   //
   runManager->Initialize();
-  //G4Random::setTheSeed(myseed);
 
   // Initialize visualization
   //
