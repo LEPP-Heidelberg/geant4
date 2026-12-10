@@ -149,6 +149,9 @@ const G4double kEnclosurePortHeight = 106.0;    // top port breaks the body's ou
 const G4double kPortRadius          = 28.375*mm; // top port, R28.375 (dia 56.75) per STEP
 const G4double kCavityRoofPartY     = 90.0*mm;  // flat cavity roof = top of pocket pk_b (y 0..90)
 
+// Fermi potential of superfluid He-4 [neV] (slot 7, LiquidHelium)
+const G4double kHeliumFermiPot_neV = 18.5;
+
 // UCN valve: R30 x 5 mm disc, top face on the cavity roof when closed
 const G4double kValveRadius    = 30.0*mm;
 const G4double kValveThickness = 5.0*mm;
@@ -240,6 +243,9 @@ void ExUCNDetectorConstruction::DefineMaterials()
 //   slot 4  GuideMaterial4  beryllium        converter end plug (in lHe), exit window
 //   slot 5  GuideMaterial5  titanium         chopper blades
 //   slot 6  FrameMaterial   frame            foil frame
+//   slot 7  fHeliumMaterial liquid helium    HeliumConverter, HeliumEndUnit. FERMIPOT 18.5 neV,
+//                                            LOSS 0, DIFFUSION 0, read FROM THIS MPT by
+//                                            UCNMaterialBoundary2 (no /mat/ commands)
 //
 // To add a material: add a slot N here (material + MakeSlotMPT(N)), add the matching
 // "if (tab == N)" lines and /mat/optpotN, etaN, diffN commands to UCNMaterialBoundary2(+Messenger).
@@ -295,8 +301,8 @@ optpot6 = 183.0;   eta6 = 0.;       diff6 = 0.;     // frame
 
   fVacuum = nistMan->FindOrBuildMaterial("G4_Galactic");
 
-  // liquid helium fill (HeliumConverter / HeliumEndUnit). No UCN MPT yet: transparent to UCN like the
-  // vacuum. Helium physics (a slot with optpot 18.5 neV, loss) is a later step.
+  // liquid helium fill (HeliumConverter / HeliumEndUnit): slot 7, an 18.5 neV potential step for UCN
+  // (MPT below). Helium loss (/mat/helifetime) is applied by UCNMaterialBoundary2 to the time spent in it.
   fHeliumMaterial = new G4Material("LiquidHelium", 0.145*g/cm3, 1, kStateLiquid, 2.0*kelvin);
   fHeliumMaterial->AddElement(nistMan->FindOrBuildElement("He"), 1);
   DetMat = nistMan->FindOrBuildMaterial("G4_Ni");
@@ -319,6 +325,8 @@ optpot6 = 183.0;   eta6 = 0.;       diff6 = 0.;     // frame
   GuideMaterial4->SetMaterialPropertiesTable(MakeSlotMPT(4, optpot4, eta4, diff4));
   GuideMaterial5->SetMaterialPropertiesTable(MakeSlotMPT(5, optpot5, eta5, diff5));
   FrameMaterial->SetMaterialPropertiesTable(MakeSlotMPT(6, optpot6, eta6, diff6));
+  // slot 7: superfluid He-4, Fermi potential 18.5 neV, no wall loss, specular surface
+  fHeliumMaterial->SetMaterialPropertiesTable(MakeSlotMPT(7, kHeliumFermiPot_neV, 0., 0.));
 }
 
 //....oooOO0OOooo........oooOO0OOooo........oooOO0OOooo........oooOO0OOooo......
@@ -366,7 +374,8 @@ void ExUCNDetectorConstruction::ConstructWorld()
   //   slot 4 Be:        Converterplug1, ExitWindow
   //   slot 5 Ti:        chopper blades
   //   slot 6 frame:     etching-foil frame
-  //   Det: G4_Ni (no MPT); World, helium: no MPT
+  //   slot 7 LiquidHelium: HeliumConverter, HeliumEndUnit (18.5 neV)
+  //   Det: G4_Ni (no MPT); World: no MPT (vacuum, 0 neV)
   G4cout << "*** Geometry infos *** " << G4endl;
   G4cout << "y+ is vertical upwards, z + is the direction towards the reactor" << G4endl;
   G4cout << "xyz positions are geometrical centers of highest level geometry (eg a cube with holes has the cube center at the xyz coordinates) " << G4endl;
@@ -742,8 +751,7 @@ void ExUCNDetectorConstruction::ConstructHelium()
   //   HeliumEndUnit    the rest (boolean), intersected here with a box whose top is the fill level.
   // The GDML volumes (...Shape) only provide solids and placements: new LVs are built on every
   // Construct(), so /run/reinitializeGeometry (which re-reads the GDML but keeps the stores) cannot
-  // clip an already clipped solid. Material: LiquidHelium WITHOUT a UCN MPT for now, i.e. transparent
-  // to UCN exactly like the World vacuum (no helium physics yet).
+  // clip an already clipped solid. Material: LiquidHelium (slot 7, 18.5 neV, see DefineMaterials()).
   const G4ThreeVector& origin = fEnclosurePartOrigin;
   G4GDMLParser heParser;
   heParser.Read("../ucn/helium.gdml", false);
@@ -817,7 +825,7 @@ void ExUCNDetectorConstruction::ConstructHelium()
   G4cout << "*** Liquid helium (GDML): free surface at world y = " << fHeliumLevelY << " (part y "
          << heLevelPartY << ", " << fHeliumBelowRoof << " mm below the cavity roof); HeliumConverter world z "
          << heConvBottom << " .. " << origin.z() + convOffset.z() + convTubs->GetZHalfLength()
-         << ", HeliumEndUnit from there to the window face. No UCN MPT (transparent, no helium physics yet)."
+         << ", HeliumEndUnit from there to the window face. Material LiquidHelium, U = " << kHeliumFermiPot_neV << " neV."
          << G4endl;
 }
 

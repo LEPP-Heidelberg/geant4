@@ -26,6 +26,7 @@
 #include <cfloat>
 #include <cmath>
 #include <iomanip>
+#include "G4GeometryTolerance.hh"
 
 G4bool isExcited = false;
 G4double chopper_t = 0;
@@ -56,78 +57,37 @@ G4double betadecaylifetime = 10000000000000.;
 G4double heliumlifetime = 10000000000000.;
 
 // ===========================================================================
-// Helium / vacuum interface (superfluid He surface inside DownwardTube)
-// Full description: ../notes/helium_physics.md
+// Liquid helium (2026-12-07). See ../notes/helium_physics.md, section 12.
 //
-// Per-track state. Reset at step 1 of every track. These are file-scope
-// globals like the rest of this file, so this is only valid with the
-// sequential G4RunManager (as used in ExUCN.cc).
+// Helium is an ordinary material: LiquidHelium (volumes HeliumConverter and
+// HeliumEndUnit) carries a G4UCNMaterialPropertiesTable with SCATCS = 7
+// (kHeliumSlot) and FERMIPOT = 18.5 neV, LOSS = 0, DIFFUSION = 0, set in
+// ExUCNDetectorConstruction::DefineMaterials(). The boundary code below reads
+// those values from the material and treats every boundary as the potential
+// step U_post - U_pre: no helium flag, no special interface surface.
+// The neutron's KE is always the KE in the volume it is in.
+//
+// Helium loss (/mat/helifetime): exponential in the time spent inside helium
+// volumes. Per-track state (file-scope globals like the rest of this file, so
+// only valid with the sequential G4RunManager as used in ExUCN.cc).
 // ===========================================================================
-G4bool inHelium        = true;   // neutron is in the He (below the interface)
-G4bool heJustReflected = false;  // the interface just reflected the neutron;
-                                 // the next zero-length re-crossing is ignored
-G4int  heEventCount    = 0;      // interface events of this track (log only)
+G4double heTimeIn     = 0.;       // s spent in helium volumes by this track
+G4double heLossBudget = DBL_MAX;  // s of helium time after which it is lost
 
 namespace {
-  const G4double kU0_He_neV           = 18.5;  // He-4 Fermi potential [neV]
-  const G4bool   kHeQuantumReflection = true;  // partial (quantum) reflection
-  const G4bool   kHeLogCrossings      = true;  // write the per-particle log
-  const G4double kHeFaceTol           = 0.05;  // mm, tolerance on the face
+  const G4int  kHeliumSlot      = 7;     // SCATCS tag of LiquidHelium
+  const G4bool kHeLogCrossings  = true;  // write the per-particle helium log
 
-  // Interface geometry, read from the placed volume "DownwardTubeempty".
-  struct HeInterface {
-    G4bool   valid   = false;
-    G4double x       = 0.;  // axis x (global)
-    G4double z       = 0.;  // axis z (global)
-    G4double yBottom = 0.;  // global y of the bottom face = He level
-    G4double rIn     = 0.;
-    G4double rOut    = 0.;
-  };
-  HeInterface heIf;
+  G4bool IsHelium(const G4Material* m)
+  {
+    if (m == nullptr) return false;
+    const G4MaterialPropertiesTable* t = m->GetMaterialPropertiesTable();
+    return t != nullptr && t->ConstPropertyExists("SCATCS")
+           && t->GetConstProperty("SCATCS") == kHeliumSlot;
+  }
 
   std::ofstream heLog;
   G4String      heLogName = "";
-
-  // Re-read the interface from the geometry (cheap map lookup). Called at
-  // step 1 of every track, so /det/converterRadius + /run/reinitializeGeometry
-  // between runs is picked up automatically.
-  void UpdateHeInterface()
-  {
-    HeInterface old = heIf;
-    heIf.valid = false;
-    G4VPhysicalVolume* pv = G4PhysicalVolumeStore::GetInstance()
-                              ->GetVolume("DownwardTubeempty", false, true);
-    if (pv == nullptr) return;
-    G4Tubs* tubs = dynamic_cast<G4Tubs*>(pv->GetLogicalVolume()->GetSolid());
-    if (tubs == nullptr) return;
-    // Tube axis must be (anti)parallel to global y. Note: the placement uses
-    // rotateX(3.14159/2), not pi/2, so the axis is tilted by ~1.3e-6 rad;
-    // over r = 25 mm that is ~3e-5 mm in y, well inside kHeFaceTol.
-    G4ThreeVector axis = pv->GetObjectRotationValue() * G4ThreeVector(0, 0, 1);
-    if (std::abs(std::abs(axis.y()) - 1.) > 1e-6) {
-      G4cout << "*** UCNMaterialBoundary2: DownwardTubeempty axis is not along y ("
-             << axis << "), helium interface disabled" << G4endl;
-      return;
-    }
-    G4ThreeVector c = pv->GetTranslation();  // mother is World -> global
-    heIf.valid   = true;
-    heIf.x       = c.x();
-    heIf.z       = c.z();
-    heIf.yBottom = c.y() - tubs->GetZHalfLength();
-    heIf.rIn     = tubs->GetInnerRadius();
-    heIf.rOut    = tubs->GetOuterRadius();
-
-    if (!old.valid || old.yBottom != heIf.yBottom || old.x != heIf.x ||
-        old.z != heIf.z || old.rIn != heIf.rIn || old.rOut != heIf.rOut) {
-      G4cout << "*** UCNMaterialBoundary2: helium interface at y = " << heIf.yBottom
-             << " mm, axis (x,z) = (" << heIf.x << ", " << heIf.z << "), r in ["
-             << heIf.rIn << ", " << heIf.rOut << "] mm" << G4endl;
-      if (heLog.is_open())
-        heLog << "# GEOM yBottom=" << heIf.yBottom << " x=" << heIf.x
-              << " z=" << heIf.z << " rIn=" << heIf.rIn << " rOut=" << heIf.rOut
-              << G4endl;
-    }
-  }
 
   // One log file per output file: <outputfile1 without .txt>_helium.log
   void EnsureHeLog(const G4String& outName)
@@ -142,59 +102,47 @@ namespace {
     heLog.open(name, std::ios::out);
     heLogName = name;
     heLog << std::setprecision(10);
-    heLog << "# Helium interface log (see notes/helium_physics.md)\n"
-          << "# U0_He=" << kU0_He_neV << " neV  quantumReflection="
-          << kHeQuantumReflection << "\n"
-          << "# cols: run event track step tGlobal[ns] tLocal[ns] stepLen[mm] "
-             "EVENT inHe_before inHe_after KE_pre[neV] KE_post[neV] "
-             "Eperp_pre[neV] Eperp_post[neV] Rq rnd "
-             "dirPreX dirPreY dirPreZ dirPostX dirPostY dirPostZ "
-             "posX posY posZ r heLossAt[s] meanHeLifetime[s] preVol postVol\n";
-    heLog << "# GEOM yBottom=" << heIf.yBottom << " x=" << heIf.x
-          << " z=" << heIf.z << " rIn=" << heIf.rIn << " rOut=" << heIf.rOut
-          << " valid=" << heIf.valid << G4endl;
+    heLog << "# Helium boundary log v3 (material model, notes/helium_physics.md section 12)\n"
+          << "# One line per boundary step with helium on either side, plus START and HELOSS.\n"
+          << "# En = KE * (dir . n)^2 with n the surface normal; U = potential of pre/post volume [neV]\n"
+          << "# cols: run event track step tGlobal[ns] tLocal[ns] stepLen[mm] EVENT "
+             "preHe postHe KE_pre[neV] KE_post[neV] En_pre[neV] En_post[neV] U_pre U_post R rnd "
+             "dirPreX dirPreY dirPreZ dirPostX dirPostY dirPostZ nX nY nZ "
+             "posX posY posZ heTime[s] heBudget[s] preVol postVol" << G4endl;
   }
 
   void HeLogLine(const G4Track& trk, const G4Step& stp, const char* what,
-                 G4bool inBefore, G4bool inAfter,
-                 G4double kePre, G4double kePost,
-                 G4double ePerpPre, G4double ePerpPost,
-                 G4double Rq, G4double rnd,
+                 G4double kePre, G4double kePost, G4double uPre, G4double uPost,
+                 G4double R, G4double rnd,
                  const G4ThreeVector& dPre, const G4ThreeVector& dPost,
-                 G4double lossAt, G4double meanLife)
+                 const G4ThreeVector& n)
   {
     if (!kHeLogCrossings || !heLog.is_open()) return;
     const G4Run*   run = G4RunManager::GetRunManager()->GetCurrentRun();
     const G4Event* evt = G4EventManager::GetEventManager()->GetConstCurrentEvent();
+    const G4StepPoint* p1 = stp.GetPreStepPoint();
+    const G4StepPoint* p2 = stp.GetPostStepPoint();
+    const G4VPhysicalVolume* v1 = p1->GetPhysicalVolume();
+    const G4VPhysicalVolume* v2 = p2->GetPhysicalVolume();
+    const G4bool he1 = v1 && IsHelium(v1->GetLogicalVolume()->GetMaterial());
+    const G4bool he2 = v2 && IsHelium(v2->GetLogicalVolume()->GetMaterial());
+    const G4double c1 = dPre.dot(n), c2 = dPost.dot(n);
     G4ThreeVector p = trk.GetPosition();
-    G4double dx = p.x() - heIf.x, dz = p.z() - heIf.z;
-    const G4VPhysicalVolume* v1 = stp.GetPreStepPoint()->GetPhysicalVolume();
-    const G4VPhysicalVolume* v2 = stp.GetPostStepPoint()->GetPhysicalVolume();
     heLog << (run ? run->GetRunID() : -1) << " "
           << (evt ? evt->GetEventID() : -1) << " "
           << trk.GetTrackID() << " " << trk.GetCurrentStepNumber() << " "
           << trk.GetGlobalTime() << " " << trk.GetLocalTime() << " "
           << stp.GetStepLength() << " " << what << " "
-          << inBefore << " " << inAfter << " "
-          << kePre << " " << kePost << " " << ePerpPre << " " << ePerpPost << " "
-          << Rq << " " << rnd << " "
+          << he1 << " " << he2 << " "
+          << kePre << " " << kePost << " " << kePre*c1*c1 << " " << kePost*c2*c2 << " "
+          << uPre << " " << uPost << " " << R << " " << rnd << " "
           << dPre.x() << " " << dPre.y() << " " << dPre.z() << " "
           << dPost.x() << " " << dPost.y() << " " << dPost.z() << " "
+          << n.x() << " " << n.y() << " " << n.z() << " "
           << p.x() << " " << p.y() << " " << p.z() << " "
-          << std::sqrt(dx * dx + dz * dz) << " "
-          << lossAt << " " << meanLife << " "
+          << heTimeIn << " " << heLossBudget << " "
           << (v1 ? v1->GetName() : G4String("none")) << " "
           << (v2 ? v2->GetName() : G4String("none")) << G4endl;
-  }
-
-  // Quantum reflection probability at a potential step for the motion normal
-  // to the surface: R = ((k1-k2)/(k1+k2))^2, k ~ sqrt(E_perp).
-  // e1 = normal energy on the incident side, e2 = on the far side (> 0).
-  G4double StepReflectivity(G4double e1, G4double e2)
-  {
-    G4double k1 = std::sqrt(e1), k2 = std::sqrt(e2);
-    G4double a = (k1 - k2) / (k1 + k2);
-    return a * a;
   }
 }
 // ===========================================================================
@@ -496,7 +444,7 @@ if (aTrack.GetGlobalTime() *1e-6  > justprinted){
 justprinted = (int)(aTrack.GetGlobalTime()*1e-6+ timesteps);
 //G4cout <<  "**t = " << aTrack.GetGlobalTime() *1e-6 << ", "  << (int)(aTrack.GetGlobalTime() *1e-6)  << G4endl;
 
-std::ofstream myfile(outputfile2, std::ofstream::app);
+std::ofstream myfile(outputfile2, std::ofstream::app); myfile.precision(12);  // 12 digits: ns times up to ~1e12 without rounding
   myfile << aTrack.GetKineticEnergy()/neV << " " << aTrack.GetMomentumDirection().getX() << " " <<  aTrack.GetMomentumDirection().getY() << " " <<
                   aTrack.GetMomentumDirection().getZ() << " " << pPreStepPoint->GetPosition().getX() << " " << 
 		  pPreStepPoint->GetPosition().getY() << " " << pPreStepPoint->GetPosition().getZ() << " " << aTrack.GetGlobalTime()*1e-6  << std::endl;
@@ -513,7 +461,7 @@ G4StepPoint* pPreStepPoint  = aStep.GetPreStepPoint();
   G4StepPoint* pPostStepPoint = aStep.GetPostStepPoint();
 
 //	G4cout << "UCNMaterialBoundary2 record first steps" << aTrack.GetCurrentStepNumber() << ", " << stepsbeforekill <<  G4endl;
-  std::ofstream myfile(outputfile1, std::ofstream::app);
+  std::ofstream myfile(outputfile1, std::ofstream::app); myfile.precision(12);  // 12 digits: ns times up to ~1e12 without rounding
   myfile << aTrack.GetKineticEnergy()/neV << " " << aTrack.GetMomentumDirection().getX() << " " <<  aTrack.GetMomentumDirection().getY() << " " <<
                   aTrack.GetMomentumDirection().getZ() << " " << pPreStepPoint->GetPosition().getX() << " " << pPreStepPoint->GetPosition().getY() << " " << pPreStepPoint->GetPosition().getZ() << " " << aTrack.GetGlobalTime() << " " <<
                   chopper_t + chopper_smear << " " << chopper_t << " " << chopper_x << " " << foilct << " " << chopper_z << " " << chopper_px << " " << chopper_py << " " << "10000" << std::endl;
@@ -549,7 +497,7 @@ G4StepPoint* pPreStepPoint  = aStep.GetPreStepPoint();
          << aTrack.GetGlobalTime() *1e-9 << "s" <<G4endl;
   aParticleChange.Initialize(aTrack);
  
-      std::ofstream myfile(outputfile1, std::ofstream::app);
+      std::ofstream myfile(outputfile1, std::ofstream::app); myfile.precision(12);  // 12 digits: ns times up to ~1e12 without rounding
           myfile << aTrack.GetKineticEnergy()/neV << " " << aTrack.GetMomentumDirection().getX() << " " <<  aTrack.GetMomentumDirection().getY() << " " <<
                   aTrack.GetMomentumDirection().getZ() << " " << pPreStepPoint->GetPosition().getX() << " " << pPreStepPoint->GetPosition().getY() << " " << pPreStepPoint->GetPosition().getZ() << " " << aTrack.GetGlobalTime() << " " <<
                   chopper_t + chopper_smear << " " << chopper_t << " " << chopper_x << " " << foilct << " " << chopper_z << " " << chopper_px << " " << chopper_py << " " << "13000" << std::endl;
@@ -574,31 +522,21 @@ downShiftLifetime = -std::log(1.0 - G4UniformRand()) * meanDownShiftLifetime;
 isExcited = true;
 }
 
-// energy independent loss time inside helium + helium interface state
-// (see notes/helium_physics.md). Primaries are generated in the converter,
-// i.e. below the He surface, so they start in helium.
+// helium loss budget (time inside helium volumes), see notes/helium_physics.md section 12
 if (aTrack.GetCurrentStepNumber() == 1) {
-  UpdateHeInterface();
   EnsureHeLog(outputfile1);
-  heJustReflected = false;
-  heEventCount    = 0;
   // Foil-side memory must not leak from the previous neutron: if that one ended
   // at x > 250 (chopper/foil), this neutron's first step in the converter was
   // taken as an inward foil passage and could be killed with code 1000.
-  // All neutrons start in the converter (x < 250). See notes/helium_physics.md §7.
+  // All neutrons start in the converter (x < 250). See notes/helium_physics.md section 7.
   foil = 0;
-  G4bool startAbove = heIf.valid && (aTrack.GetVertexPosition().y() > heIf.yBottom);
-  inHelium = !startAbove;
-  heliumlifetime = inHelium
-    ? -std::log(1.0 - G4UniformRand()) * meanHeLifetime + aTrack.GetGlobalTime()*1e-9
-    : DBL_MAX;
-  if (!heIf.valid)
-    G4cout << "*** UCNMaterialBoundary2: no helium interface found (DownwardTubeempty)" << G4endl;
-  G4double ke0 = aTrack.GetVertexKineticEnergy()/neV;
-  G4ThreeVector d0 = aTrack.GetVertexMomentumDirection();
-  HeLogLine(aTrack, aStep, startAbove ? "START_ABOVE_INTERFACE" : "START",
-            inHelium, inHelium, ke0, ke0, ke0*d0.y()*d0.y(), ke0*d0.y()*d0.y(),
-            0., -1., d0, d0, heliumlifetime, meanHeLifetime);
+  heTimeIn     = 0.;
+  heLossBudget = -std::log(1.0 - G4UniformRand()) * meanHeLifetime;
+  // state at the END of step 1 (KE, direction and position all from the same point,
+  // so KE + U + m g y can be followed from here)
+  G4double ke0 = aTrack.GetKineticEnergy()/neV;
+  G4ThreeVector d0 = aTrack.GetMomentumDirection();
+  HeLogLine(aTrack, aStep, "START", ke0, ke0, 0., 0., 0., -1., d0, d0, G4ThreeVector(0, 1, 0));
 }
 
 
@@ -749,7 +687,7 @@ static std::ofstream heliumLog;
 static G4bool heliumLogHeaderWritten = false;
 
 if (logHeliumXing && !heliumLogHeaderWritten){
-  heliumLog.open("helium_crossings.log", std::ios::out);
+  heliumLog.open("helium_crossings.log", std::ios::out); heliumLog.precision(12);  // 12 digits: ns times up to ~1e12 without rounding
   heliumLog << "# eventID trackID globalTime[ns] event preKE_total[neV] postKE_total[neV] "
             << "preDirX preDirY preDirZ postDirX postDirY postDirZ posX posY posZ" << G4endl;
   heliumLogHeaderWritten = true;
@@ -992,152 +930,8 @@ if (usehe == 1){
 } // end use helium
 */
 
-// ---------------------------------------------------------------------------
-// Helium / vacuum interface (HM + Claude, 2026-11-10). See notes/helium_physics.md
-//
-// The He surface is the bottom face of "DownwardTubeempty" (y = heIf.yBottom).
-// Below it (World inside the converter) is superfluid He with U0 = 18.5 neV;
-// the ring volume and everything above it is vacuum.
-//
-//  He  -> vac (World -> DownwardTubeempty, moving up):
-//       if He loss time already passed: kill (HELOSS_INTERFACE)
-//       else with prob. Rq: QREFLECT_UP (stays in He, y-direction flipped)
-//       else BOOST: E_perp += U0, KE += U0, He loss switched off
-//  vac -> He (DownwardTubeempty -> World, moving down):
-//       E_perp < U0           : REFLECT       (stays in vacuum)
-//       else with prob. Rq    : QREFLECT_DOWN (stays in vacuum)
-//       else DEBOOST: E_perp -= U0, KE -= U0, new He loss time sampled
-//  Any interface crossing that does not match the inHelium state is NOT
-//  acted on: RECROSS if it is the zero-length step right after a reflection
-//  (expected), ANOMALY otherwise (should never appear).
-// ---------------------------------------------------------------------------
-if (heIf.valid){
-
-  G4ThreeVector hePos = aTrack.GetPosition();
-  G4double heDx = hePos.x() - heIf.x;
-  G4double heDz = hePos.z() - heIf.z;
-  G4double heR  = std::sqrt(heDx*heDx + heDz*heDz);
-
-  G4bool atInterface = (std::abs(hePos.y() - heIf.yBottom) < kHeFaceTol) &&
-                       (heR > heIf.rIn) && (heR < heIf.rOut);
-
-  G4bool goingUp   = (volnam1 == "World" && volnam2 == "DownwardTubeempty");
-  G4bool goingDown = (volnam1 == "DownwardTubeempty" && volnam2 == "World");
-
-  if (atInterface && (goingUp || goingDown)){
-
-    heEventCount++;
-    const G4bool        inBefore = inHelium;
-    const G4ThreeVector dPre     = aTrack.GetMomentumDirection();
-    const G4double      kePre    = aTrack.GetKineticEnergy()/neV;
-    const G4double      ePerp    = kePre * dPre.y() * dPre.y();  // normal = global y
-    const G4double      lossBefore = heliumlifetime;
-
-    // the crossing is only physical if it matches the state and the direction
-    G4bool physicalUp   = goingUp   &&  inHelium && dPre.y() > 0.;
-    G4bool physicalDown = goingDown && !inHelium && dPre.y() < 0.;
-
-    if (!physicalUp && !physicalDown){
-      // Zero-length step back across the face right after a reflection,
-      // or something unexpected. Do nothing to the neutron.
-      HeLogLine(aTrack, aStep, heJustReflected ? "RECROSS" : "ANOMALY",
-                inBefore, inHelium, kePre, kePre, ePerp, ePerp, 0., -1.,
-                dPre, dPre, heliumlifetime, meanHeLifetime);
-      heJustReflected = false;
-    }
-
-    // ---------------- He -> vacuum ----------------
-    else if (physicalUp){
-      heJustReflected = false;
-
-      if (aTrack.GetGlobalTime()*1e-9 > heliumlifetime){
-        // the He loss time ran out while in He; the boundary-only loss check
-        // below has not seen it yet. Do not let the neutron escape.
-        HeLogLine(aTrack, aStep, "HELOSS_INTERFACE", inBefore, inHelium,
-                  kePre, kePre, ePerp, ePerp, 0., -1., dPre, dPre,
-                  heliumlifetime, meanHeLifetime);
-        G4cout << "Lost in helium " << chopper_t << ", " << aTrack.GetGlobalTime() << ", " << aTrack.GetKineticEnergy()/neV << ", " << aTrack.GetMomentumDirection() << ", " << pPreStepPoint->GetPosition() << G4endl;
-        std::ofstream myfile(outputfile1, std::ofstream::app);
-        myfile << aTrack.GetKineticEnergy()/neV << " " << aTrack.GetMomentumDirection().getX() << " " <<  aTrack.GetMomentumDirection().getY() << " " <<  aTrack.GetMomentumDirection().getZ() << " " << pPreStepPoint->GetPosition().getX() << " " << pPreStepPoint->GetPosition().getY() << " " << pPreStepPoint->GetPosition().getZ() << " " << aTrack.GetGlobalTime() <<" " <<  chopper_t + chopper_smear << " " << chopper_t << " " << chopper_x << " " << foilct << " " << chopper_z << " " << chopper_px << " " << chopper_py << " " << "12000" << std::endl;
-        aParticleChange.ProposeTrackStatus(fStopAndKill);
-        return G4VDiscreteProcess::PostStepDoIt(aTrack, aStep);
-      }
-
-      const G4double ePerpNew = ePerp + kU0_He_neV;
-      G4double Rq  = kHeQuantumReflection ? StepReflectivity(ePerp, ePerpNew) : 0.;
-      G4double rnd = kHeQuantumReflection ? G4UniformRand() : -1.;
-
-      if (rnd >= 0. && rnd < Rq){
-        G4ThreeVector dNew(dPre.x(), -dPre.y(), dPre.z());
-        aParticleChange.ProposeMomentumDirection(dNew);
-        heJustReflected = true;               // stays in He
-        HeLogLine(aTrack, aStep, "QREFLECT_UP", inBefore, inHelium,
-                  kePre, kePre, ePerp, ePerp, Rq, rnd, dPre, dNew,
-                  heliumlifetime, meanHeLifetime);
-      }
-      else{
-        // tangential momentum conserved, normal energy + U0
-        const G4double keNew = kePre + kU0_He_neV;
-        G4ThreeVector dNew(dPre.x()*std::sqrt(kePre),
-                           std::sqrt(ePerpNew),
-                           dPre.z()*std::sqrt(kePre));
-        dNew /= std::sqrt(keNew);
-        aParticleChange.ProposeMomentumDirection(dNew.unit());
-        aParticleChange.ProposeEnergy(keNew*neV);
-        inHelium       = false;
-        heliumlifetime = DBL_MAX;             // no He loss in vacuum
-        HeLogLine(aTrack, aStep, "BOOST", inBefore, inHelium,
-                  kePre, keNew, ePerp, ePerpNew, Rq, rnd, dPre, dNew,
-                  lossBefore, meanHeLifetime);
-      }
-    }
-
-    // ---------------- vacuum -> He ----------------
-    else { // physicalDown
-      heJustReflected = false;
-      const G4double ePerpNew = ePerp - kU0_He_neV;
-
-      if (ePerpNew <= 0.){
-        G4ThreeVector dNew(dPre.x(), -dPre.y(), dPre.z());
-        aParticleChange.ProposeMomentumDirection(dNew);
-        heJustReflected = true;               // stays in vacuum
-        HeLogLine(aTrack, aStep, "REFLECT", inBefore, inHelium,
-                  kePre, kePre, ePerp, ePerp, 1., -1., dPre, dNew,
-                  heliumlifetime, meanHeLifetime);
-      }
-      else{
-        G4double Rq  = kHeQuantumReflection ? StepReflectivity(ePerp, ePerpNew) : 0.;
-        G4double rnd = kHeQuantumReflection ? G4UniformRand() : -1.;
-
-        if (rnd >= 0. && rnd < Rq){
-          G4ThreeVector dNew(dPre.x(), -dPre.y(), dPre.z());
-          aParticleChange.ProposeMomentumDirection(dNew);
-          heJustReflected = true;             // stays in vacuum
-          HeLogLine(aTrack, aStep, "QREFLECT_DOWN", inBefore, inHelium,
-                    kePre, kePre, ePerp, ePerp, Rq, rnd, dPre, dNew,
-                    heliumlifetime, meanHeLifetime);
-        }
-        else{
-          const G4double keNew = kePre - kU0_He_neV;
-          G4ThreeVector dNew(dPre.x()*std::sqrt(kePre),
-                             -std::sqrt(ePerpNew),
-                             dPre.z()*std::sqrt(kePre));
-          dNew /= std::sqrt(keNew);
-          aParticleChange.ProposeMomentumDirection(dNew.unit());
-          aParticleChange.ProposeEnergy(keNew*neV);
-          inHelium = true;
-          // exponential loss is memoryless: a fresh sample from now is exact
-          heliumlifetime = -std::log(1.0 - G4UniformRand()) * meanHeLifetime
-                           + aTrack.GetGlobalTime()*1e-9;
-          HeLogLine(aTrack, aStep, "DEBOOST", inBefore, inHelium,
-                    kePre, keNew, ePerp, ePerpNew, Rq, rnd, dPre, dNew,
-                    heliumlifetime, meanHeLifetime);
-        }
-      }
-    }
-  }
-}
-// End helium interface
+// Helium / vacuum interface block of 2026-11-10 removed 2026-12-07: helium is now a
+// material (slot 7) and its surface is an ordinary potential step, handled below.
 
 // End new helium logic -- HM
 
@@ -1183,7 +977,7 @@ G4double counted = G4UniformRand();
 if (counted > foiltrans){
 G4cout << "Killed in pp foil with foiltrans = " << foiltrans << ", rnd = " << counted << G4endl;
 
-	std::ofstream myfile(outputfile1, std::ofstream::app);
+	std::ofstream myfile(outputfile1, std::ofstream::app); myfile.precision(12);  // 12 digits: ns times up to ~1e12 without rounding
           myfile << aTrack.GetKineticEnergy()/neV << " " << aTrack.GetMomentumDirection().getX() << " " <<  aTrack.GetMomentumDirection().getY() << " " <<
                   aTrack.GetMomentumDirection().getZ() << " " << pPreStepPoint->GetPosition().getX() << " " << pPreStepPoint->GetPosition().getY() << " " << pPreStepPoint->GetPosition().getZ() << " " << aTrack.GetGlobalTime() << " " <<
                   chopper_t + chopper_smear << " " << chopper_t << " " << chopper_x << " " << foilct << " " << chopper_z << " " << chopper_px << " " << chopper_py << " " << "1000" << std::endl;
@@ -1201,7 +995,7 @@ if ( pPreStepPoint->GetPosition().getY() < -3500 ){
 //G4StepPoint* pPreStepPoint  = aStep.GetPreStepPoint();
 G4cout << "Falling down" << G4endl;
 
-              std::ofstream myfile(outputfile1, std::ofstream::app);
+              std::ofstream myfile(outputfile1, std::ofstream::app); myfile.precision(12);  // 12 digits: ns times up to ~1e12 without rounding
           myfile << aTrack.GetKineticEnergy()/neV << " " << aTrack.GetMomentumDirection().getX() << " " <<  aTrack.GetMomentumDirection().getY() << " " << 
                   aTrack.GetMomentumDirection().getZ() << " " << pPreStepPoint->GetPosition().getX() << " " << pPreStepPoint->GetPosition().getY() << " " << pPreStepPoint->GetPosition().getZ() << " " << aTrack.GetGlobalTime() << " " <<
                   chopper_t + chopper_smear << " " << chopper_t << " " << chopper_x << " " << foilct << " " << chopper_z << " " << chopper_px << " " << chopper_py << " " << "15000" << std::endl;
@@ -1248,6 +1042,23 @@ if (  pPreStepPoint->GetPosition().getX() > 150 ){
 	}
 }
 
+// helium loss: exponential in the time spent inside helium volumes (memoryless, so a
+// budget drawn at step 1 and the accumulated helium time is exact). Checked on every
+// step, not only at boundaries.
+if (IsHelium(pPreStepPoint->GetMaterial())) {
+  heTimeIn += aStep.GetDeltaTime()/s;
+  if (heTimeIn > heLossBudget) {
+    { G4double ke = aTrack.GetKineticEnergy()/neV; G4ThreeVector d = aTrack.GetMomentumDirection();
+      HeLogLine(aTrack, aStep, "HELOSS", ke, ke, 0., 0., 0., -1., d, d, G4ThreeVector(0, 1, 0)); }
+    std::ofstream myfile(outputfile1, std::ofstream::app); myfile.precision(12);  // 12 digits: ns times up to ~1e12 without rounding
+    G4cout << "Lost in helium " << chopper_t << ", " << aTrack.GetGlobalTime() << ", " << aTrack.GetKineticEnergy()/neV << ", " << aTrack.GetMomentumDirection() << ", " << pPreStepPoint->GetPosition() << G4endl;
+    myfile << aTrack.GetKineticEnergy()/neV << " " << aTrack.GetMomentumDirection().getX() << " " <<  aTrack.GetMomentumDirection().getY() << " " <<  aTrack.GetMomentumDirection().getZ() << " " << pPreStepPoint->GetPosition().getX() << " " << pPreStepPoint->GetPosition().getY() << " " << pPreStepPoint->GetPosition().getZ() << " " << aTrack.GetGlobalTime() <<" " <<  chopper_t + chopper_smear << " " << chopper_t << " " << chopper_x << " " << foilct << " " << chopper_z << " " << chopper_px << " " << chopper_py << " " << "12000" << std::endl;
+    aParticleChange.Initialize(aTrack);
+    aParticleChange.ProposeTrackStatus( fStopAndKill ) ;
+    return G4VDiscreteProcess::PostStepDoIt(aTrack, aStep);
+  }
+}
+
   // make sure to be at a geometrical boundary
   if (pPostStepPoint->GetStepStatus() != fGeomBoundary) {
     just_reflected = 0;
@@ -1262,7 +1073,7 @@ if (  pPreStepPoint->GetPosition().getX() > 150 ){
 if ( (aTrack.GetLocalTime() * 1e-9 > betadecaylifetime) && (isExcited == false)){ 
 //G4cout << "beta decay " << G4endl;
 
-std::ofstream myfile(outputfile1, std::ofstream::app);
+std::ofstream myfile(outputfile1, std::ofstream::app); myfile.precision(12);  // 12 digits: ns times up to ~1e12 without rounding
 G4cout << "Beta decay " << chopper_t << ", " << aTrack.GetGlobalTime() << ", " << aTrack.GetKineticEnergy()/neV << ", " << aTrack.GetMomentumDirection() << ", " << pPreStepPoint->GetPosition() << G4endl;
 
 myfile << aTrack.GetKineticEnergy()/neV << " " << aTrack.GetMomentumDirection().getX() << " " <<  aTrack.GetMomentumDirection().getY() << " " <<  aTrack.GetMomentumDirection().getZ() << " " << pPreStepPoint->GetPosition().getX() << " " << pPreStepPoint->GetPosition().getY() << " " << pPreStepPoint->GetPosition().getZ() << " " << aTrack.GetGlobalTime() <<" " <<  chopper_t + chopper_smear << " " << chopper_t << " " << chopper_x << " " << foilct << " " << chopper_z << " " << chopper_px << " " << chopper_py << " " << "11000" << std::endl;
@@ -1358,23 +1169,6 @@ if ( (aTrack.GetGlobalTime()*1e-9 > downShiftLifetime) && (isExcited == true) &&
 
 
 
-// heliumlifetime is an absolute (global) time in s and is DBL_MAX outside He
-if ( inHelium && aTrack.GetGlobalTime()*1e-9 > heliumlifetime){
-        { G4double ke = aTrack.GetKineticEnergy()/neV; G4ThreeVector d = aTrack.GetMomentumDirection();
-          HeLogLine(aTrack, aStep, "HELOSS", inHelium, inHelium, ke, ke, ke*d.y()*d.y(), ke*d.y()*d.y(),
-                    0., -1., d, d, heliumlifetime, meanHeLifetime); }
-        //G4cout << "helium loss " << G4endl;
-
-std::ofstream myfile(outputfile1, std::ofstream::app);
-G4cout << "Lost in helium " << chopper_t << ", " << aTrack.GetGlobalTime() << ", " << aTrack.GetKineticEnergy()/neV << ", " << aTrack.GetMomentumDirection() << ", " << pPreStepPoint->GetPosition() << G4endl;
-
-myfile << aTrack.GetKineticEnergy()/neV << " " << aTrack.GetMomentumDirection().getX() << " " <<  aTrack.GetMomentumDirection().getY() << " " <<  aTrack.GetMomentumDirection().getZ() << " " << pPreStepPoint->GetPosition().getX() << " " << pPreStepPoint->GetPosition().getY() << " " << pPreStepPoint->GetPosition().getZ() << " " << aTrack.GetGlobalTime() <<" " <<  chopper_t + chopper_smear << " " << chopper_t << " " << chopper_x << " " << foilct << " " << chopper_z << " " << chopper_px << " " << chopper_py << " " << "12000" << std::endl;
-
-aParticleChange.ProposeTrackStatus( fStopAndKill ) ;
-return G4VDiscreteProcess::PostStepDoIt(aTrack, aStep);
-
-
-}
 
 
 if ( volnam1 == "Det"  ){
@@ -1424,7 +1218,7 @@ G4cout << "Alu foil transmission v = " << v << ", " << foiltrans << G4endl;
 G4double counted0 = G4UniformRand();
 if (counted0 > foiltrans){ 
 
-std::ofstream myfile(outputfile1, std::ofstream::app);
+std::ofstream myfile(outputfile1, std::ofstream::app); myfile.precision(12);  // 12 digits: ns times up to ~1e12 without rounding
 myfile << aTrack.GetKineticEnergy()/neV << " " << aTrack.GetMomentumDirection().getX() << " " <<  aTrack.GetMomentumDirection().getY() << " " <<  aTrack.GetMomentumDirection().getZ() << " " << pPreStepPoint->GetPosition().getX() << " " << pPreStepPoint->GetPosition().getY() << " " << pPreStepPoint->GetPosition().getZ() << " " << aTrack.GetGlobalTime() <<" " <<  chopper_t + chopper_smear << " " << chopper_t << " " << chopper_x << " " << foilct << " " << chopper_z << " " << chopper_px << " " << chopper_py << " " << "8000" << std::endl;
 
    aParticleChange.ProposeTrackStatus( fStopAndKill ) ;
@@ -1442,7 +1236,7 @@ G4cout << "Boron foil efficiency" << beff << G4endl;
 
 G4double counted = G4UniformRand();
 if (counted < beff){
-	std::ofstream myfile(outputfile1, std::ofstream::app);
+	std::ofstream myfile(outputfile1, std::ofstream::app); myfile.precision(12);  // 12 digits: ns times up to ~1e12 without rounding
 	  myfile << aTrack.GetKineticEnergy()/neV << " " << aTrack.GetMomentumDirection().getX() << " " <<  aTrack.GetMomentumDirection().getY() << " " <<  
 		  aTrack.GetMomentumDirection().getZ() << " " << pPreStepPoint->GetPosition().getX() << " " << pPreStepPoint->GetPosition().getY() << " " << pPreStepPoint->GetPosition().getZ() << " " << aTrack.GetGlobalTime() << " " <<  
 		  chopper_t + chopper_smear << " " << chopper_t << " " << chopper_x << " " << foilct << " " << chopper_z << " " << chopper_px << " " << chopper_py << " " << "6000" << std::endl;
@@ -1457,7 +1251,7 @@ chopper_t = 0;
 ezero = 0;
 }
 else {
-std::ofstream myfile(outputfile1, std::ofstream::app);
+std::ofstream myfile(outputfile1, std::ofstream::app); myfile.precision(12);  // 12 digits: ns times up to ~1e12 without rounding
 	myfile << aTrack.GetKineticEnergy()/neV << " " << aTrack.GetMomentumDirection().getX() << " " <<  aTrack.GetMomentumDirection().getY() << " " <<  aTrack.GetMomentumDirection().getZ() << " " << pPreStepPoint->GetPosition().getX() << " " << pPreStepPoint->GetPosition().getY() << " " << pPreStepPoint->GetPosition().getZ() << " " << aTrack.GetGlobalTime() <<" " <<  chopper_t + chopper_smear << " " << chopper_t << " " << chopper_x << " " << foilct << " " << chopper_z << " " << chopper_px << " " << chopper_py << " " << "7000" << std::endl;
 }
 	  aParticleChange.ProposeTrackStatus( fStopAndKill ) ;
@@ -1567,6 +1361,10 @@ if (Material1 == Material2)  return G4VDiscreteProcess::PostStepDoIt(aTrack, aSt
       if (tab == 4) {fermipot = opt4; pupscatter = eta4; pdiffus = diff4;}
       if (tab == 5) {fermipot = opt5; pupscatter = eta5; pdiffus = diff5;}
 
+      // slot 7: liquid helium, values defined by the material itself
+      if (tab == kHeliumSlot) {fermipot = aMaterialPropertiesTabl->GetConstProperty("FERMIPOT");
+        pupscatter = aMaterialPropertiesTabl->GetConstProperty("LOSS");
+        pdiffus = aMaterialPropertiesTabl->GetConstProperty("DIFFUSION");}
       if (tab == 6) {fermipot = opt6; pupscatter = eta6; pdiffus = diff6;
        G4cout << "*** UCNMaterialBoundary2: using tab==6 (foil)" << G4endl;
 
@@ -1589,6 +1387,9 @@ if (Material1 == Material2)  return G4VDiscreteProcess::PostStepDoIt(aTrack, aSt
       if (tab == 4) {fermipot_previous = opt4; pupscatter_previous = eta4; pdiffus_previous = diff4;}
       if (tab == 5) {fermipot_previous = opt5; pupscatter_previous = eta5; pdiffus_previous = diff5;}
  
+      if (tab == kHeliumSlot) {fermipot_previous = aMaterialPropertiesTabl2->GetConstProperty("FERMIPOT");
+        pupscatter_previous = aMaterialPropertiesTabl2->GetConstProperty("LOSS");
+        pdiffus_previous = aMaterialPropertiesTabl2->GetConstProperty("DIFFUSION");}
       if (tab == 6) {fermipot_previous = opt6; pupscatter_previous = eta6; pdiffus_previous = diff6;
  G4cout << "*** UCNMaterialBoundary2: using tab==6 (foil)" << G4endl;
 
@@ -1607,19 +1408,10 @@ if (Material1 == Material2)  return G4VDiscreteProcess::PostStepDoIt(aTrack, aSt
 
 
 
-  // --- Helium (notes/helium_physics.md §6, §11) ----------------------------
-  // The macro gives FULL optical potentials. While inHelium the neutron's KE
-  // is measured inside the He, i.e. relative to U0 = kU0_He_neV. The He region
-  // is vacuum material (no properties table) in the geometry, so while
-  // inHelium a vacuum-side volume counts as U0: every wall step becomes
-  // V - U0. Outside the He this is identical to the old code.
-  // fermipot / fermipot_previous stay ABSOLUTE (used for absorption W and the
-  // chopper test below).
-  const G4bool   heFromVac = inHelium && (aMaterialPropertiesTabl2 == nullptr);
-  const G4double heVacPot  = inHelium ? kU0_He_neV : 0.;
-  const G4double Vnew_eff  = aMaterialPropertiesTabl  ? fermipot          : heVacPot;
-  const G4double Vprev_eff = aMaterialPropertiesTabl2 ? fermipot_previous : heVacPot;
-  G4double fermipot_diff = Vnew_eff - Vprev_eff;
+  // Potential step U_post - U_pre (both from the materials; vacuum = 0, liquid helium
+  // = 18.5 neV from its own MPT). A wall seen from inside the helium is therefore
+  // V - 18.5 automatically. See notes/helium_physics.md section 12.
+  G4double fermipot_diff = fermipot - fermipot_previous;
 
   if (fermipotdiff_shutter < 1e300){
       if (verboselevel > 2){
@@ -1633,7 +1425,10 @@ if (Material1 == Material2)  return G4VDiscreteProcess::PostStepDoIt(aTrack, aSt
   // golub eq 2.71
   // Real part: the potential step seen by the neutron (V - U0 when coming from
   // the He). Imaginary part W: absorption of the wall itself, absolute V.
-   const G4double fermipot_re = heFromVac ? fermipot - kU0_He_neV : fermipot;
+   // Real part: the potential step itself (gives R = ((k1-k2)/(k1+k2))^2 for a lossless
+   // step in either direction, e.g. the helium surface). Imaginary part W: absorption of
+   // the volume entered, absolute V.
+   const G4double fermipot_re = fermipot - fermipot_previous;
    G4double W = pupscatter * fermipot;
    G4double alphaW = sqrt((fermipot_re-enormal)*(fermipot_re-enormal)+W*W);
    G4double part1 = enormal - sqrt(enormal)*sqrt(2*alphaW - 2*(fermipot_re-enormal)) + alphaW;
@@ -1647,6 +1442,23 @@ if (Material1 == Material2)  return G4VDiscreteProcess::PostStepDoIt(aTrack, aSt
 // if (rnd1 > reflection && just_reflected == 0): Particle is stuck (possible geom overlap)
 //
 
+  // helium on either side of this boundary: log what happens (notes/helium_physics.md section 12)
+  const G4bool heStep = IsHelium(Material1) || IsHelium(Material2);
+
+  // StepTooSmall, exactly as Geant4's own G4UCNBoundaryProcess (and G4OpBoundaryProcess,
+  // G4PhononReflection) does it: when this process reflects a neutron, the track is
+  // already located in the volume beyond the surface, so its next step is a ~0-length
+  // geometric step back into the volume it came from (logged step lengths <= 3e-13 mm;
+  // real boundary steps >= 2e-5 mm). That step is not a new hit on a surface and must not
+  // be acted on. See notes/helium_physics.md section 12.
+  if (aTrack.GetStepLength() <= 0.5*G4GeometryTolerance::GetInstance()->GetSurfaceTolerance()) {
+    just_reflected = 0;
+    if (heStep) HeLogLine(aTrack, aStep, "RECROSS", energy, energy, fermipot_previous, fermipot,
+                          reflection, -1., momdir, momdir, theGlobalNormal);
+    return G4VDiscreteProcess::PostStepDoIt(aTrack, aStep);
+  }
+  just_reflected = 0;
+
   if (comparepot(enormal, fermipot_diff) == 0){             // below critical velocity
       /////// losses
       G4double rnd1 = G4UniformRand();
@@ -1655,8 +1467,10 @@ if (Material1 == Material2)  return G4VDiscreteProcess::PostStepDoIt(aTrack, aSt
 
       if (rnd1 > reflection){             // loss on reflection
 		G4cout << "Wall loss" << G4endl;
-        std::ofstream myfile(outputfile1, std::ofstream::app);
+        std::ofstream myfile(outputfile1, std::ofstream::app); myfile.precision(12);  // 12 digits: ns times up to ~1e12 without rounding
         myfile << aTrack.GetKineticEnergy()/neV << " " << aTrack.GetMomentumDirection().getX() << " " <<  aTrack.GetMomentumDirection().getY() << " " <<  aTrack.GetMomentumDirection().getZ() << " " << pPreStepPoint->GetPosition().getX() << " " << pPreStepPoint->GetPosition().getY() << " " << pPreStepPoint->GetPosition().getZ() << " " << aTrack.GetGlobalTime() <<" " <<  chopper_t + chopper_smear << " " << chopper_t << " " << chopper_x << " " << foilct << " " << chopper_z << " " << chopper_px << " " << chopper_py << " " << "5000" << std::endl;
+        if (heStep) HeLogLine(aTrack, aStep, "WALL_LOSS", energy, energy, fermipot_previous, fermipot,
+                              reflection, rnd1, momdir, momdir, theGlobalNormal);
         // kill it.
         aParticleChange.ProposeTrackStatus( fStopAndKill ) ;
         return G4VDiscreteProcess::PostStepDoIt(aTrack, aStep);
@@ -1669,6 +1483,8 @@ if (Material1 == Material2)  return G4VDiscreteProcess::PostStepDoIt(aTrack, aSt
       ref = ref.unit();
       aParticleChange.ProposeMomentumDirection(ref);
       just_reflected = 1;
+      if (heStep) HeLogLine(aTrack, aStep, "REFLECT", energy, energy, fermipot_previous, fermipot,
+                            reflection, rnd1, momdir, ref, theGlobalNormal);
   }
   else {                                      // transmit material
 	  
@@ -1681,6 +1497,8 @@ if (Material1 == Material2)  return G4VDiscreteProcess::PostStepDoIt(aTrack, aSt
           G4ThreeVector ref = reflect(0, pdiffus, momdir, theGlobalNormal);
           aParticleChange.ProposeMomentumDirection(ref.unit());
           just_reflected = 1;
+          if (heStep) HeLogLine(aTrack, aStep, "QREFLECT", energy, energy, fermipot_previous, fermipot,
+                                reflection, rnd2, momdir, ref.unit(), theGlobalNormal);
           } 
 	  
 
@@ -1688,7 +1506,7 @@ if (Material1 == Material2)  return G4VDiscreteProcess::PostStepDoIt(aTrack, aSt
 	  else {
 
 		G4cout << "KILL WHEN ENTERING CHOPPER BLADES!!!! " << G4endl;
-std::ofstream myfile(outputfile1, std::ofstream::app);
+std::ofstream myfile(outputfile1, std::ofstream::app); myfile.precision(12);  // 12 digits: ns times up to ~1e12 without rounding
         myfile << aTrack.GetKineticEnergy()/neV << " " << aTrack.GetMomentumDirection().getX() << " " <<  aTrack.GetMomentumDirection().getY() << " " <<  aTrack.GetMomentumDirection().getZ() << " " << pPreStepPoint->GetPosition().getX() << " " << pPreStepPoint->GetPosition().getY() << " " << pPreStepPoint->GetPosition().getZ() << " " << aTrack.GetGlobalTime() <<" " <<  chopper_t + chopper_smear << " " << chopper_t << " " << chopper_x << " " << foilct << " " << chopper_z << " " << chopper_px << " " << chopper_py << " " << "17000" << std::endl;
         // kill it.
         aParticleChange.ProposeTrackStatus( fStopAndKill ) ;
@@ -1706,7 +1524,7 @@ std::ofstream myfile(outputfile1, std::ofstream::app);
          // If NOT in chopper, this must be commented out for vTOF!
 	 
          /*// SANITY CHECK --------------------------------------------------- 
-	 std::ofstream myfile(outputfile1, std::ofstream::app);   
+	 std::ofstream myfile(outputfile1, std::ofstream::app); myfile.precision(12);  // 12 digits: ns times up to ~1e12 without rounding   
 	 myfile << aTrack.GetKineticEnergy()/neV << " " << aTrack.GetMomentumDirection().getX() << " " <<  aTrack.GetMomentumDirection().getY() << " " <<  aTrack.GetMomentumDirection().getZ() << " " << pPreStepPoint->GetPosition().getX() << " " << pPreStepPoint->GetPosition().getY() << " " << pPreStepPoint->GetPosition().getZ() << " " << aTrack.GetGlobalTime() <<" " <<  chopper_t + chopper_smear << " " << chopper_t << " " << chopper_x << " " << foilct << " " << chopper_z << " " << chopper_px << " " << chopper_py << " " << "5000" << std::endl;
           // kill it.
           aParticleChange.ProposeTrackStatus( fStopAndKill ) ;
@@ -1720,7 +1538,7 @@ std::ofstream myfile(outputfile1, std::ofstream::app);
 
 
                 G4cout << "Lost when entering chopper blades" << G4endl;
-std::ofstream myfile(outputfile1, std::ofstream::app);
+std::ofstream myfile(outputfile1, std::ofstream::app); myfile.precision(12);  // 12 digits: ns times up to ~1e12 without rounding
    //return &aParticleChange;    
    myfile << aTrack.GetKineticEnergy()/neV << " " << aTrack.GetMomentumDirection().getX() << " " <<  aTrack.GetMomentumDirection().getY() << " " <<  aTrack.GetMomentumDirection().getZ() << " " << pPreStepPoint->GetPosition().getX() << " " << pPreStepPoint->GetPosition().getY() << " " << pPreStepPoint->GetPosition().getZ() << " " << aTrack.GetGlobalTime() <<" " <<  chopper_t + chopper_smear << " " << chopper_t << " " << chopper_x << " " << foilct << " " << chopper_z << " " << chopper_px << " " << chopper_py << " " << "17000" << std::endl;
         // kill it.
@@ -1736,18 +1554,8 @@ std::ofstream myfile(outputfile1, std::ofstream::app);
           aParticleChange.ProposeMomentumDirection(ref.unit());
           aParticleChange.ProposeEnergy(enew*neV);
 
-          // Transmitted from the He into a wall: the neutron has left the
-          // helium. From here on all potentials are absolute; He loss off.
-          if (heFromVac) {
-            const G4ThreeVector dPost = ref.unit();
-            HeLogLine(aTrack, aStep, "WALL_ESCAPE", true, false,
-                      energy, enew,
-                      energy*momdir.y()*momdir.y(), enew*dPost.y()*dPost.y(),
-                      reflection, rnd2, momdir, dPost,
-                      DBL_MAX, meanHeLifetime);
-            inHelium       = false;
-            heliumlifetime = DBL_MAX;
-          }
+          if (heStep) HeLogLine(aTrack, aStep, "TRANSMIT", energy, enew, fermipot_previous, fermipot,
+                                reflection, rnd2, momdir, ref.unit(), theGlobalNormal);
 
          }
        }
@@ -1766,7 +1574,7 @@ std::ofstream myfile(outputfile1, std::ofstream::app);
       /////// losses
       if (loss(pupscatter, velnorm, fermipot_diff) == 1){             // loss on reflection
 	if (verboselevel >1) G4cout << "MATERIALBOUNDARY: loss on surface " << G4endl;
-std::ofstream myfile("detector.txt", std::ofstream::app);
+std::ofstream myfile("detector.txt", std::ofstream::app); myfile.precision(12);  // 12 digits: ns times up to ~1e12 without rounding
 myfile << aTrack.GetKineticEnergy()/neV << " " << aTrack.GetMomentumDirection().getX() << " " <<  aTrack.GetMomentumDirection().getY() << " " <<  aTrack.GetMomentumDirection().getZ() << " " << pPreStepPoint->GetPosition().getX() << " " << pPreStepPoint->GetPosition().getY() << " " << pPreStepPoint->GetPosition().getZ() << " " << aTrack.GetGlobalTime() <<" " <<  chopper_t + chopper_smear << " " << chopper_t << " " << chopper_x << " " << foilct << " " << chopper_z << " " << chopper_px << " " << chopper_py << " " << "5000" << std::endl;
 
 
@@ -2033,7 +1841,7 @@ G4cout << "eta3     " << eta3 << G4endl;
 
 
 
-std::ofstream myfile(outputfile1, std::ofstream::app);
+std::ofstream myfile(outputfile1, std::ofstream::app); myfile.precision(12);  // 12 digits: ns times up to ~1e12 without rounding
   myfile << "# Exit Code Key:"<<std::endl;
   myfile << "# 1000: Killed at pp foil"<<std::endl;
   myfile << "# 2000: Reached maximum defined steps"<<std::endl;
@@ -2092,7 +1900,7 @@ foilabs = fil;
 void UCNMaterialBoundary2::SetTime(G4double fil){
 timesteps = fil;
 if (timesteps > 0){ 
-std::ofstream myfile(outputfile2, std::ofstream::app);
+std::ofstream myfile(outputfile2, std::ofstream::app); myfile.precision(12);  // 12 digits: ns times up to ~1e12 without rounding
 myfile << "# KE[neV] px[unitless] py[unitless] pz[unitless] x[mm] y[mm] z[mm] t_global[s]" << std::endl;
 }
 

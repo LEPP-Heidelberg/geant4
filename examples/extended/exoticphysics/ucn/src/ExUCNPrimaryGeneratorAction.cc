@@ -144,7 +144,7 @@ void ExUCNPrimaryGeneratorAction::GeneratePrimaries(G4Event* anEvent)
    G4cout << "E = " << particleEnergy << G4endl;
    //G4cout << " energy " << gunEnergy_neV << G4endl;
 
-std::ofstream myfile("start.txt", std::ofstream::app);
+std::ofstream myfile("start.txt", std::ofstream::app); myfile.precision(12);  // 12 digits: ns times up to ~1e12 without rounding
 //std::ofstream myfile("start.txt");
    //myfile << particleEnergy*1e15 <<  " "  << gunPositionShift.getX() << " " << gunPositionShift.getY()  << " " << gunPositionShift.getZ() <<  std::endl;
 

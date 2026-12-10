@@ -114,7 +114,8 @@ int main(int argc, char** argv)
 
   // Choose the Random engine
   //
-  G4Random::setTheEngine(new CLHEP::RanecuEngine);
+  // Override commented out (2026-12-10): use the Geant4 default engine, MixMax.
+  //G4Random::setTheEngine(new CLHEP::RanecuEngine);
 
   // Construct the default run manager
   //
