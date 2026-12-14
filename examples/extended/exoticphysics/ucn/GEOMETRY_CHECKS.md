@@ -154,7 +154,9 @@ Not a geometry effect.
 3. **Be window y**: model (0, 0, 49) vs assembly STEP (0, −3, 49) in the part frame; confirm on the real part.
    If it is −3, change the window offset in `make_gdml.py` and regenerate (no rebuild needed).
 4. **Valve open position**: −20 mm is a choice (the side opening exceeds the port area beyond 14.2 mm).
-5. **Navigation cost** through the real Enclosure: ~800× a box per `DistanceToIn`; profile before long runs.
+5. **Navigation cost** through the real Enclosure: ~800× a box per `DistanceToIn`; profile before long runs. Explanation,
+   solid inventory, possible `G4MultiUnion` restructuring (not done) and diagnosis recipe:
+   `GDML_ENCLOSURE_INTEGRATION.md` 1.11.
 6. **Flange fillets**: decide whether to regenerate with `SAGITTA = 1e-4` (normals ≤ ~1.1° instead of ~3.4°
    on the UCN-facing lip); rerun the end-unit check at tol 0.12 µm afterwards.
 7. **Converter seat**: helium and vacuum meet along a line at the tube end (geometrically correct, never
