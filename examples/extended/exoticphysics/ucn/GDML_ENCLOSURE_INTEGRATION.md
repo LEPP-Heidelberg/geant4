@@ -55,7 +55,8 @@ Gravity is a global field (`ConstructSDandField()`), so it acts everywhere, heli
 2. **Det ↔ GuideLarge2 overlap** (5 mm).
 3. Be window y: model 0 vs assembly STEP −3 mm (part frame); check on the real part.
 4. Real valve open position (−20 mm is a choice: the side opening exceeds the port area beyond 14.2 mm).
-5. Navigation cost through the real Enclosure (~800× a box): profile before long (tA ~1000 s) runs.
+5. Navigation cost through the real Enclosure (~800× a box): profile before long (tA ~1000 s) runs. How queries
+   scale, the solid inventory, a possible restructuring (not done) and how to diagnose: 1.11.
 6. Modelling decisions: helium or vacuum outside the converter tube (converter-seat line contact, 1.7); where
    `Det` should count (entry vs exit, 636 mm flight path now); whether shared slots are acceptable (extraction
    steel = TOF guides in slot 1; Ge windows = Enclosure in slot 3; Be exit window gets the in-helium value on its
@@ -488,7 +489,8 @@ Notes:
       uses optpot1 (tag 1). Fix in `UCNMaterialBoundary2`.** *Fixed 2026-11-30 by moving them to slots 3 and 4.* (Supersedes "Be window MPT uses SCATCS 1 ... only
       matters if the tag is read again": the tag *is* what is read.)
 - [ ] Navigation cost through the real Enclosure: about 800× a box per `DistanceToIn` call (see Part 2). Profile before
-      long production runs.
+      long production runs. *2026-12-14:* explanation, inventory of all tracked solids, proposed flattening into
+      `G4MultiUnion`s (not done; separate branch) and diagnosis recipe in **1.11**.
 - [ ] Optional: expose `enclosurePartOrigin` as a `/det/...` UI command once alignment is settled.
 - [ ] **Git (2026-11-22): only what is needed to build and run is staged, not committed.**
       *Superseded 2026-12-03: see 1.0, "Git state" (the 2026-11-22 set was committed in `10bc025799`; everything since,
@@ -605,6 +607,154 @@ Details, method, evidence and how to rerun: **`endunit_check/README.md`** (`./ru
   `DownwardTubeempty` block; gravity is the global field, so it acts in the helium.
 - Open: converter-seat line contact (needs dedicated sims) and reinit memory growth, both in 1.7.
   Blue vis-only copy: 1.5.
+
+## 1.11 Navigation cost: how Geant4 finds the walls, and a possible restructuring (2026-12-14, NOT done)
+
+**Status: notes only. Nothing below is implemented; geometry, generators and GDML are unchanged.** The
+restructuring is to be done on a separate branch. It changes run time only, not geometry (argued below).
+
+### How Geant4 handles "collisions"
+
+Geant4 has no collision mesh and no collision detection in the game-engine sense. Every step works like this:
+
+1. The **navigator** knows the *current volume*: the deepest volume that contains the point.
+2. **Transportation** asks it how far the particle can go along its direction before it hits a boundary.
+   The navigator asks the solids:
+   - the current volume's solid: `DistanceToOut(p, v)`;
+   - each **candidate daughter** of the current volume: `DistanceToIn(p, v)`;
+   - plus the isotropic "safety" variants `DistanceToIn(p)` / `DistanceToOut(p)` to skip work far from walls.
+   Candidates come from the mother's **smart voxels** (built at `/run/initialize`): only daughters
+   whose bounding box overlaps the point's voxel are asked. Adding separate volumes therefore costs
+   almost nothing per step.
+3. The step ends at the nearest boundary or at the physics/user step limit, whichever is shorter. At a
+   boundary the post-step point lies on the surface, `SurfaceNormal()` is called, and
+   `UCNMaterialBoundary2::PostStepDoIt` decides reflection, transmission or loss from the materials on
+   either side (no action if they are the same material, `UCNMaterialBoundary2.cc:1275`).
+4. **Gravity** is a global field (`G4UniformGravityField`), so the path is a parabola. `G4PropagatorInField`
+   cuts it into straight **chords** (`deltaChord` = 10 nm, `deltaOneStep` = 10 nm in `ConstructSDandField()`)
+   and runs the queries of step 2 for every chord. Near a wall it iterates to locate the intersection,
+   which costs more queries. `/det/stepsize` (1 mm in the test macros) caps the step in World and helium,
+   so even far from walls there is at least one round of queries per mm of flight.
+
+So **total time ≈ (number of steps and chords) × (cost of one query on each solid involved)**. The first
+factor is set by physics, step limits and field accuracy. The second depends only on how each solid is built:
+
+| Solid type | Cost of one query |
+|---|---|
+| Primitive (`G4Box`, `G4Tubs`, `G4Cons`, polycone, `xtru`, ...) | closed form, ~10 ns |
+| `G4UnionSolid` / `G4SubtractionSolid` / `G4IntersectionSolid` | asks **both** children, recursively: at least linear in the number of leaves. `DistanceToIn` of a subtraction walks the ray in and out of the subtracted part, so a ray crossing several internal sub-surfaces pays the subtree cost several times. Unions keep a cached bounding box for a quick reject, which helps only when the point is *outside* the part. |
+| `G4MultiUnion` | voxelized internally (`G4Voxelizer`; the GDML reader calls `Voxelize()`, `G4GDMLReadSolids.cc:942`): only the components near the point are asked. Roughly independent of the number of components. |
+| `G4TessellatedSolid` | also voxelized: thousands of facets are fine (`EtchingFoil`, 7660 facets). |
+
+### Why it matters here
+
+- The box cavity is **subtracted** from `Enclosure`. A neutron in the cavity is therefore in **World**
+  (in the headspace above the helium) or in **`HeliumEndUnit`** (below the level), not inside a
+  "cavity volume". In World inside the box's bounding box, `Enclosure` is a candidate in every query,
+  and every query runs through its whole 97-leaf, 18-deep tree. Measured: `DistanceToIn` ~788× and
+  `Inside` ~19× a plain box (Part 2, "Is tracking (not just vis) meaningfully slower ...").
+- Below the helium level the current volume is `HeliumEndUnit`. `Enclosure` is then *not* queried, but
+  `HeliumEndUnit`'s own `DistanceToOut` is: a 17-deep union chain (the same cavity cutter) intersected
+  with the level box. Stored neutrons spend most of their time there, so **this is probably the
+  dominant cost in the box** (not measured yet).
+- In the extraction, `Elbow1` and `ExitElbow` are queried by every neutron passing through the conduit.
+- Accuracy is not affected: deep trees are slow, not wrong. They are also harder to debug and cannot
+  be meshed for vis (1.5).
+
+### Inventory of the tracked solids (from the GDML files, 2026-12-14)
+
+"Leaves" = primitives evaluated per query of the whole solid (reused primitives counted each time); "depth"
+= longest chain of nested Boolean nodes.
+
+| Volume | Leaves | Depth | Structure now | Possible flatter structure (same surfaces) |
+|---|---|---|---|---|
+| `Enclosure` | 97 (59 tube, 24 cone, 10 box, 4 sphere) | 18 | (body: 15 leaves, 7 nested unions) − (cavity: 16 leaves, 15 nested unions) − `bore56` − holes (`G4MultiUnion`, 65) | body as one `G4MultiUnion` (8 pieces) − **one** `G4MultiUnion` of all cutters (16 cavity pieces + `bore56` + 65 holes): depth 2 |
+| `HeliumEndUnit` | 18 | 17 | (cavity chain ∩ z-clip box) ∪ flange-bore polycone, then ∩ level box (C++) | `G4MultiUnion` of the cavity pieces and the polycone, then the two box intersections: depth ~3 |
+| `Elbow1`, `ExitElbow` | 51 each | 11 | cube − 8 nested box cuts (notch ×2, corner cut ×4, lug cut ×2; same solids reused) ∪ 2 polycones − `G4MultiUnion` (40 cutters) | move the 8 box cuts into the existing cutter `G4MultiUnion`: (cube ∪ 2 polycones) − `G4MultiUnion`(48): depth 2 |
+| `ExitTube`, `BlindFlange_1..3`, `DrilledFlange` | 13–19 | 2 | polycone − `G4MultiUnion` | already fine |
+| `PressureFlange` | 17 | 2 | polycone − `G4MultiUnion` (16 holes) | already fine |
+| `ExitWindow`, `GeWindow_1..3`, `PerforatedWindow`, `Tube2`, `EntranceChamber`, `HeliumConverter`, C++ guides | 1 | 0 | single primitive | optimal |
+| `EtchingFoil` | 1 (7660 facets) | 0 | tessellated, voxelized | fine |
+
+### The possible restructuring and why accuracy would not change
+
+**A. Flatten the Boolean chains into `G4MultiUnion`s (preferred).** A union is the same set of points
+however it is grouped, so every surface keeps the same primitive and the same numbers. Overlapping
+components (the R10 blends overlap the pocket boxes on purpose) are allowed in a `G4MultiUnion`. Where:
+`make_gdml.cavity()` (shared by `make_gdml.py` and `make_helium_gdml.py`, so one change fixes both
+`Enclosure` and `HeliumEndUnit`), `make_gdml.enclosure()` for the body and the cutters, and
+`gdml_generators/extraction/` (`g4csg.py`, `parts.py`) for the elbows. `UCNMaterialBoundary2` is not touched.
+
+**B. A vacuum "headspace" volume in the cavity above the helium (only if profiling says so).** Same
+idea as `HeliumEndUnit`: cavity cutter ∩ (above the level), placed in World next to `Enclosure`. Then a
+neutron in the headspace queries only that solid, not the `Enclosure` tree. Notes:
+- It cannot be a daughter *of* `Enclosure`: the cavity opens through the back boss, the front face and
+  the top port, and a daughter must lie inside its mother.
+- Accuracy: same surfaces. With World's material (`fVacuum`) on both sides, its own boundaries are
+  ignored by the physics (`UCNMaterialBoundary2.cc:1275`, `Material1 == Material2`); the only name
+  checks there are for `DownwardTubeempty` (not placed).
+- `Valve` and the lower part of `Rod` sit in that space today (World daughters). They would have to
+  become daughters of the headspace volume (`Rod` split at the cavity roof), for every `/det/valveheight`.
+- Gain is limited to the ~36 mm headspace, so do A first and measure.
+
+**C. Tessellated mesh: not recommended.** Fast, but the R10 blends and the 4° cone would become
+faceted, which changes UCN reflection angles (same concern as the flange fillets, 1.7).
+
+**Checks after A or B (before any production run):**
+1. Same points: sample ~10⁶ random points in the bounding box and compare `Inside()` of the old and
+   new solids. They must agree everywhere except within tolerance of a surface. Also compare
+   `DistanceToIn/Out` on random rays (as in the `G4Torus` test, 1.8).
+2. Speed: repeat the 200k-call `Inside`/`DistanceToIn` timing (Part 2) on old and new solids, plus a
+   test with points *inside the cavity* (the case that matters, not covered by that table).
+3. Overlaps: `/geometry/test/run` and `helium_check/vol_overlap.cc` (1.10).
+4. Physics: the same macro on old and new geometry, compared **statistically**: end-code fractions and
+   stored spectrum (as in the storage benchmark, Part 2). Not track by track: tiny floating-point
+   differences change individual trajectories even with the same seed.
+
+### How to diagnose with a simulation
+
+Start from the storage macro (`build_new_box/test_storage_tA30.mac`) and shorten it. Copy it, change
+the output paths to a new directory (create it first), and use `/run/beamOn 50` and `/mat/maxGlobalTime 2`
+(and `/gun/tA 2`).
+
+**1. Is it slow, and how slow?** `time ./ExUCN short.mac > short.log`. With `/run/verbose 1` in the
+macro, the end of the run also prints ` Run terminated.` / `Run Summary` with the user and real time. Divide by the number of neutrons and the simulated
+time to get CPU time per neutron per second of storage. Scale that to a production run (e.g. tA ~1000 s)
+before deciding anything.
+
+**2. Where does the time go?** A call-graph profile:
+```
+valgrind --tool=callgrind --callgrind-out-file=cg.out ./ExUCN short.mac
+callgrind_annotate --inclusive=yes cg.out | head -60
+```
+callgrind runs ~50× slower, so use ~10–20 neutrons and 1–2 s. Look at the inclusive share of
+`G4Navigator::ComputeStep`, `G4PropagatorInField::ComputeStep` / `G4ChordFinder`,
+`G4UnionSolid::*`, `G4SubtractionSolid::DistanceToIn`, `G4IntersectionSolid::*`, `G4MultiUnion::*`,
+against `UCNMaterialBoundary2::PostStepDoIt` and the output writing. If the Boolean solid functions
+dominate, A is worth doing. If the chord finder dominates, the cost is mainly the 10 nm field accuracy,
+and restructuring the solids will not help much. Function names show up in a release build; line-level
+detail needs a `RelWithDebInfo` build of Geant4 and ExUCN. `perf record -g` is ~100× cheaper, but
+needs `kernel.perf_event_paranoid` ≤ 2 (it is 4 on this machine, so an admin has to change it).
+
+**3. Where do the neutrons spend their steps?** Add `/tracking/verbose 1` to the short macro, with
+**only ~5 neutrons and ~1 s** (it prints every step), and count steps by post-step volume (the
+second-to-last column, `NextVolu`; the last is the process):
+```
+./ExUCN verbose.mac > verbose.log
+awk '$1 ~ /^[0-9]+$/ && NF > 8 {print $(NF-1)}' verbose.log | sort | uniq -c | sort -rn | head
+```
+Many steps in `HeliumEndUnit` → its union chain is the cost. Many steps in `World` while the neutron is
+inside the box → the `Enclosure` tree is the cost.
+
+**4. Is the navigation correct?** Check the log of every run (not just the short one):
+```
+grep -c "GeomNav1002" run.log    # stuck track / no progress in field: geometry or tolerance problem
+grep -c "GeomNav0003" run.log    # fatal propagation error
+grep -A3 "looping particles" run.log   # Transportation statistics at the end of the run
+```
+`GeomNav1002` near Boolean seams or coincident surfaces (helium ↔ walls) are the warning sign.
+Physics checks: energy conservation `KE + U + m g y` along a track, from the helium log
+(`HeLogLine`, START line); and the end-code mix in `output.txt` (13000 stored, wall losses, decays, ...).
 
 # Part 2 — Work log (chronological; superseded statements kept, corrections follow them)
 
@@ -1517,3 +1667,15 @@ Tracks rebuilt from the ~1000 ms spacing (no track id in the file). Results:
 - Note for the vTOF analysis (pre-existing, unchanged): the `Det` block fires when a neutron LEAVES `Det` (pre-step
   volume `Det` at a boundary), so detections sit at Det's bottom face y ≈ -1408, not its top (-1388): flight path from
   the chopper plane (-771.5) is ≈ 636 mm.
+
+## 2026-12-14: navigation cost explained, solid inventory, restructuring noted (not done)
+
+- Counted the primitives of every tracked GDML solid (walking the Boolean trees in the GDML files): `Enclosure` 97 leaves,
+  depth 18 (59 tubes, 24 cones, 10 boxes, 4 spheres; 22 unions, 7 subtractions, 3 intersections, 1 multi-union of 65
+  holes); `HeliumEndUnit` 18 leaves, depth 17; `Elbow1` / `ExitElbow` 51 leaves, depth 11; the rest depth ≤ 2.
+- Wrote up how Geant4 navigation works (no collision mesh: per-step `DistanceToIn/Out` queries on candidate solids,
+  chords for gravity), why deep Boolean chains cost time but not accuracy, and that `HeliumEndUnit`'s union chain is
+  probably the main cost for stored neutrons. Proposed flattening the chains into `G4MultiUnion`s (same surfaces) and,
+  only if needed, a vacuum headspace volume. **Not implemented**; to be done on a separate branch. All in **1.11**,
+  with the checks to run afterwards and a recipe to diagnose with short runs (timing, callgrind, steps per volume,
+  `GeomNav` warnings).
