@@ -35,6 +35,8 @@
 #include "G4UIcmdWithADoubleAndUnit.hh"
 #include "G4UIcmdWith3Vector.hh"
 #include "G4UIcmdWith3VectorAndUnit.hh"
+#include "G4UIcmdWithAnInteger.hh"
+#include <sstream>
 
 //....oooOO0OOooo........oooOO0OOooo........oooOO0OOooo........oooOO0OOooo....
 
@@ -111,6 +113,39 @@ PrimaryGeneratorMessenger::PrimaryGeneratorMessenger(ExUCNPrimaryGeneratorAction
   setAngspeclogCmd->SetGuidance(" Set name of the angular spectrum log file");
   setAngspeclogCmd->SetParameterName("angspectrumlog",true);
 
+  // t0 sandbox (2026-12-11): generator modes. Defaults = the original generator.
+  setModeCmd = new G4UIcmdWithAString("/gun/mode",this);
+  setModeCmd->SetGuidance("Energy/start mode: spectrum (default, /gun/spectrumfile), monoKE (KE = /gun/gunEnergyneV),");
+  setModeCmd->SetGuidance("monoTE (KE + U_medium + m g (y - teRefY) = /gun/gunEnergyneV), continue (/gun/ensembleFile)");
+  setModeCmd->SetParameterName("mode",false);
+  setModeCmd->SetCandidates("spectrum monoKE monoTE continue");
+
+  setPosDistCmd = new G4UIcmdWithAString("/gun/posDist",this);
+  setPosDistCmd->SetGuidance("Birth position: uniform (default, birth cylinder), centreline (converter axis), point (/gun/gunPosition)");
+  setPosDistCmd->SetParameterName("posDist",false);
+  setPosDistCmd->SetCandidates("uniform centreline point");
+
+  setDirDistCmd = new G4UIcmdWithAString("/gun/dirDist",this);
+  setDirDistCmd->SetGuidance("Start direction: isotropic (default), axial (+z), radial (out from the converter axis), fixed (/gun/x|y|zGunDirection)");
+  setDirDistCmd->SetParameterName("dirDist",false);
+  setDirDistCmd->SetCandidates("isotropic axial radial fixed");
+
+  setTERefYCmd = new G4UIcmdWithADouble("/gun/teRefY",this);
+  setTERefYCmd->SetGuidance("monoTE: height [mm, world y] where the gravitational energy is zero (default: converter axis)");
+  setTERefYCmd->SetParameterName("teRefY",false);
+
+  setZRangeCmd = new G4UIcmdWithAString("/gun/zRange",this);
+  setZRangeCmd->SetGuidance("uniform/centreline: \"zmin zmax\" [mm, world z] instead of the full birth region");
+  setZRangeCmd->SetParameterName("zRange",false);
+
+  setEnsembleFileCmd = new G4UIcmdWithAString("/gun/ensembleFile",this);
+  setEnsembleFileCmd->SetGuidance("continue: file written by /mat/ensembleFile (E dx dy dz x y z t per line)");
+  setEnsembleFileCmd->SetParameterName("ensembleFile",false);
+
+  setEnsembleOffsetCmd = new G4UIcmdWithAnInteger("/gun/ensembleOffset",this);
+  setEnsembleOffsetCmd->SetGuidance("continue: first line (0-based) of the ensemble this job uses");
+  setEnsembleOffsetCmd->SetParameterName("ensembleOffset",false);
+
 }
 
 //....oooOO0OOooo........oooOO0OOooo........oooOO0OOooo........oooOO0OOooo......
@@ -154,6 +189,23 @@ void PrimaryGeneratorMessenger::SetNewValue(G4UIcommand* command, G4String newVa
 
    // SBI v2
    if(command == settACmd){ fAction->SettA(settACmd->GetNewDoubleValue(newValue)); }
+   // t0 sandbox
+   if (command == setModeCmd)    fAction->SetMode(newValue);
+   if (command == setPosDistCmd) fAction->SetPosDist(newValue);
+   if (command == setDirDistCmd) fAction->SetDirDist(newValue);
+   if (command == setTERefYCmd)  fAction->SetTERefY(setTERefYCmd->GetNewDoubleValue(newValue));
+   if (command == setZRangeCmd) {
+     std::istringstream zs(newValue); G4double zlo, zhi;
+     if (!(zs >> zlo >> zhi) || zhi <= zlo)
+       G4Exception("PrimaryGeneratorMessenger", "UCNGUN013", FatalException, "/gun/zRange needs \"zmin zmax\" with zmax > zmin");
+     fAction->SetZRange(zlo, zhi);
+   }
+   if (command == setEnsembleFileCmd)   fAction->SetEnsembleFile(newValue);
+   if (command == setEnsembleOffsetCmd) fAction->SetEnsembleOffset(setEnsembleOffsetCmd->GetNewIntValue(newValue));
+   if (command == setGunPositionCmd)    fAction->SetGunPosition(setGunPositionCmd->GetNew3VectorValue(newValue));
+   if (command == setxGunDirectionCmd)  fAction->SetGunDirComponent(0, setxGunDirectionCmd->GetNewDoubleValue(newValue));
+   if (command == setyGunDirectionCmd)  fAction->SetGunDirComponent(1, setyGunDirectionCmd->GetNewDoubleValue(newValue));
+   if (command == setzGunDirectionCmd)  fAction->SetGunDirComponent(2, setzGunDirectionCmd->GetNewDoubleValue(newValue));
    // End SBI v2	
    if( command == setGunEnergy_neVCmd)
    { fAction->SetGunEnergy_neV(setGunEnergy_neVCmd->GetNewDoubleValue(newValue));

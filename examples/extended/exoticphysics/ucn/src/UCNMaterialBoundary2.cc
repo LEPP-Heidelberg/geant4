@@ -52,6 +52,7 @@ G4double foilabs = 0;
 G4double timesteps = 0;
 G4double stepsbeforekill = 100000000000;
 G4double maxGlobalTime = 0.0;
+G4String ensembleFile = "";  // t0 sandbox: /mat/ensembleFile (empty = off)
 G4double downShiftLifetime = 10000000000000.;
 G4double betadecaylifetime = 10000000000000.;
 G4double heliumlifetime = 10000000000000.;
@@ -497,6 +498,15 @@ G4StepPoint* pPreStepPoint  = aStep.GetPreStepPoint();
          << aTrack.GetGlobalTime() *1e-9 << "s" <<G4endl;
   aParticleChange.Initialize(aTrack);
  
+  // t0 sandbox: full state at the END of this step (position, KE, direction, time all from the
+  // same point), one line per survivor; /gun/mode continue reads it back. No RNG used.
+  if (!ensembleFile.empty()) {
+    std::ofstream ef(ensembleFile, std::ofstream::app); ef.precision(17);  // 17: doubles round-trip exactly
+    const G4ThreeVector& ep = aTrack.GetPosition();
+    const G4ThreeVector& ed = aTrack.GetMomentumDirection();
+    ef << aTrack.GetKineticEnergy()/neV << " " << ed.x() << " " << ed.y() << " " << ed.z() << " "
+       << ep.x()/mm << " " << ep.y()/mm << " " << ep.z()/mm << " " << aTrack.GetGlobalTime()/ns << std::endl;
+  }
       std::ofstream myfile(outputfile1, std::ofstream::app); myfile.precision(12);  // 12 digits: ns times up to ~1e12 without rounding
           myfile << aTrack.GetKineticEnergy()/neV << " " << aTrack.GetMomentumDirection().getX() << " " <<  aTrack.GetMomentumDirection().getY() << " " <<
                   aTrack.GetMomentumDirection().getZ() << " " << pPreStepPoint->GetPosition().getX() << " " << pPreStepPoint->GetPosition().getY() << " " << pPreStepPoint->GetPosition().getZ() << " " << aTrack.GetGlobalTime() << " " <<
@@ -1937,6 +1947,7 @@ void UCNMaterialBoundary2::SetexcitedFrac(G4double fil){excitedFrac = fil;}
 void UCNMaterialBoundary2::SetmeanDownShiftLifetime(G4double fil){meanDownShiftLifetime = fil;}
 void UCNMaterialBoundary2::SetE_recoil(G4double fil){E_recoil = fil;}
 void UCNMaterialBoundary2::SetmaxGlobalTime(G4double fil){maxGlobalTime = fil;}
+void UCNMaterialBoundary2::SetEnsembleFile(const G4String& fil){ensembleFile = fil;}
 // End Excited States
 
 

@@ -130,6 +130,7 @@ class UCNMaterialBoundary2Messenger: public G4UImessenger
 	 G4UIcmdWithADouble* setmeanDownShiftLifetimeCmd;
 	 G4UIcmdWithADouble* setE_recoilCmd;
 	 G4UIcmdWithADouble* setmaxGlobalTimeCmd; 
+	 G4UIcmdWithAString* setEnsembleFileCmd;  // t0 sandbox: dump max-age survivors
 	 // End Excited States
          G4UIcmdWithAString* setChopperFileCmd;
     

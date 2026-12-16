@@ -77,6 +77,14 @@ class PrimaryGeneratorMessenger: public G4UImessenger
     // SBI v2 
     G4UIcmdWithADouble* settACmd;
     // End SBI v2
+    // t0 sandbox
+    G4UIcmdWithAString* setModeCmd;
+    G4UIcmdWithAString* setPosDistCmd;
+    G4UIcmdWithAString* setDirDistCmd;
+    G4UIcmdWithADouble* setTERefYCmd;
+    G4UIcmdWithAString* setZRangeCmd;
+    G4UIcmdWithAString* setEnsembleFileCmd;
+    G4UIcmdWithAnInteger* setEnsembleOffsetCmd;
 
 };
 

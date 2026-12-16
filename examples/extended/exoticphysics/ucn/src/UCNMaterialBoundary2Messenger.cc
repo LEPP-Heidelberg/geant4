@@ -220,6 +220,13 @@ setE_recoilCmd = new G4UIcmdWithADouble("/mat/E_recoil",this);
 setmaxGlobalTimeCmd = new G4UIcmdWithADouble("/mat/maxGlobalTime",this);
 setmaxGlobalTimeCmd->SetParameterName("maxGlobalTime",true);
   setmaxGlobalTimeCmd ->SetDefaultValue(1);
+
+// t0 sandbox: file for the full state of every neutron killed at max age (code 13000);
+// read back with /gun/mode continue. Empty (default) = no dump.
+setEnsembleFileCmd = new G4UIcmdWithAString("/mat/ensembleFile",this);
+setEnsembleFileCmd->SetGuidance("Write E[neV] dx dy dz x y z[mm] t[ns] of max-age survivors to this file");
+setEnsembleFileCmd->SetParameterName("ensembleFile",true);
+setEnsembleFileCmd->SetDefaultValue("");
 // End Excited States
 
 
@@ -370,6 +377,7 @@ if( command == setexcitedFracCmd)  {      fAction->SetexcitedFrac(setexcitedFrac
 if( command == setmeanDownShiftLifetimeCmd)  {      fAction->SetmeanDownShiftLifetime(setmeanDownShiftLifetimeCmd->GetNewDoubleValue(newValue));}
 if( command == setE_recoilCmd)  {      fAction->SetE_recoil(setE_recoilCmd->GetNewDoubleValue(newValue));}
 if( command == setmaxGlobalTimeCmd)  {      fAction->SetmaxGlobalTime(setmaxGlobalTimeCmd->GetNewDoubleValue(newValue));}
+if( command == setEnsembleFileCmd)  {      fAction->SetEnsembleFile(newValue);}
 // End Excited States
 
 

@@ -160,6 +160,7 @@ void SetEta6(G4double val);
   void SetmeanDownShiftLifetime(G4double fil);
   void SetE_recoil(G4double fil);
   void SetmaxGlobalTime(G4double fil);
+  void SetEnsembleFile(const G4String& fil);  // t0 sandbox
 // End Sxcited States
 //int read_two_column_file(const char* filename, double x[], double y[], std::size_t maxSize);
 //G4double Chopperfunc(G4String fnam, G4double t) ;
